@@ -97,7 +97,9 @@ func (r *Reader) BS() int16 {
 	}
 }
 
-// BL bitlong (§2.3).
+// BL bitlong (§2.3). The spec marks code 11 "not used", but real files carry it: a site AC1021
+// drawing stopped in CLASSES with "BL code 11". It reads as 256, the same value BS gives code 11
+// (§2.2) — LibreDWG's bit_read_BL does the same (logs it and returns 256) instead of aborting.
 func (r *Reader) BL() int32 {
 	switch r.BB() {
 	case 0:
@@ -107,7 +109,7 @@ func (r *Reader) BL() int32 {
 	case 2:
 		return 0
 	default:
-		panic(errors.New("bits: BL code 11"))
+		return 256
 	}
 }
 
