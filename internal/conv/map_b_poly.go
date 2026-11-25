@@ -206,18 +206,25 @@ func lwpolylineFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.LWPolyline) {
 			b.VertexIDs = make([]int32, n)
 		}
 	}
+	// The DWG keeps separate counts: an open polyline may store one width pair per segment
+	// (one fewer than its points), so a trailing vertex can have no width, bulge or id.
+	widths := 0
 	for i := range b.Points {
 		m.Point2(10, &b.Points[i])
-		if hasW && (!m.Reading() || m.Peek(40)) {
+		if hasW && (m.Reading() && m.Peek(40) || !m.Reading() && i < len(b.Widths)) {
 			m.Float(40, &b.Widths[i][0])
 			m.Float(41, &b.Widths[i][1])
+			widths = i + 1
 		}
-		if hasB && (m.Reading() && m.Peek(42) || !m.Reading() && b.Bulges[i] != 0) {
+		if hasB && (m.Reading() && m.Peek(42) || !m.Reading() && i < len(b.Bulges) && b.Bulges[i] != 0) {
 			m.Float(42, &b.Bulges[i])
 		}
-		if hasID && (!m.Reading() || m.Peek(91)) {
+		if hasID && (m.Reading() && m.Peek(91) || !m.Reading() && i < len(b.VertexIDs)) {
 			m.Int32(91, &b.VertexIDs[i])
 		}
+	}
+	if m.Reading() && hasW {
+		b.Widths = b.Widths[:widths] // keep the stored count when the last vertices had none
 	}
 	m.Extrusion(&b.Normal)
 }
