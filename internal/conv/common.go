@@ -353,11 +353,29 @@ func (x *ctx) xdata(m *dxf.Mapper, o *dwg.Object) {
 		}
 		app := x.byName["APPID"][nameKey(rest[i].Value)]
 		if data := groupsToEED(rest[i+1:j], r2007, x.d.Text); len(data) > 0 { // size 0 would end the EED list
-			o.EED = append(o.EED, dwg.EED{App: dwg.Ref{Code: 5, H: app}, Data: data})
+			if _, mt := o.Body.(*dwg.MText); mt && app != 0 && app == x.byName["APPID"]["ACAD"] {
+				appendAppData(o, app, data)
+			} else {
+				o.EED = append(o.EED, dwg.EED{App: dwg.Ref{Code: 5, H: app}, Data: data})
+			}
 		}
 		i = j - 1
 	}
 	m.Seek(m.Pos() + len(rest))
+}
+
+// MTEXT can contribute both folded column data and ordinary xdata for ACAD.
+// DWG stores the two parts in one EED entry for that application.
+func appendAppData(o *dwg.Object, app uint64, data []byte) {
+	if app != 0 {
+		for i := range o.EED {
+			if o.EED[i].App.H == app {
+				o.EED[i].Data = append(o.EED[i].Data, data...)
+				return
+			}
+		}
+	}
+	o.EED = append(o.EED, dwg.EED{App: dwg.Ref{Code: 5, H: app}, Data: data})
 }
 
 // foldedApps are xdata applications DXF does not carry as xdata: AcDbAttr is folded into

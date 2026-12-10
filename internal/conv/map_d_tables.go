@@ -190,15 +190,7 @@ func dLayer(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Layer) {
 	f70 = dRecord(m, &entry, "AcDbLayerTableRecord", f70)
 	if m.Reading() {
 		b.TableEntry = entry
-		fields := m.Record().Groups
-		for i, g := range fields {
-			if g == (dxf.Group{Code: 102, Value: duplicateLayerGroup}) && i+3 < len(fields) &&
-				fields[i+1] == (dxf.Group{Code: 300, Value: entry.Name}) && fields[i+2].Code == 301 &&
-				fields[i+3] == (dxf.Group{Code: 102, Value: "}"}) {
-				b.Name = fields[i+2].Value
-				break
-			}
-		}
+		b.Name = storedSymbolName(m.Record(), duplicateLayerGroup, entry.Name)
 	}
 	off := b.Flags&2 != 0
 	dColor(m, &b.Color, 62, off)
@@ -427,6 +419,12 @@ func dBlockRecord(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.BlockHeader) {
 	m.Str(2, &name)
 	if m.Reading() {
 		b.Name = name
+		if original := storedSymbolName(m.Record(), duplicateBlockGroup, name); original != name {
+			if x.originalBlockNames == nil {
+				x.originalBlockNames = make(map[uint64]string)
+			}
+			x.originalBlockNames[o.Handle] = original
+		}
 	}
 	x.HandleRef(m, 340, &b.Layout, 5)
 	if !m.Reading() {

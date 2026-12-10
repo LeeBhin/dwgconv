@@ -3,6 +3,7 @@ package conv
 import (
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/LeeBhin/dwgconv/internal/dwg"
 	"github.com/LeeBhin/dwgconv/internal/dxf"
@@ -10,6 +11,24 @@ import (
 
 const nullTextStyleGroup = "{DWGCONV_NULL_TEXT_STYLE"
 const duplicateLayerGroup = "{DWGCONV_LAYER_NAME"
+const duplicateBlockGroup = "{DWGCONV_BLOCK_NAME"
+const noDataStoreFlagGroup = "{DWGCONV_NO_ACDS_FLAG"
+
+func storedSymbolName(r *dxf.Record, group, name string) string {
+	i := slices.Index(r.Groups, dxf.Group{Code: 102, Value: group})
+	if i >= 0 && i+3 < len(r.Groups) && r.Groups[i+1] == (dxf.Group{Code: 300, Value: name}) && r.Groups[i+2].Code == 301 && r.Groups[i+3] == (dxf.Group{Code: 102, Value: "}"}) {
+		return r.Groups[i+2].Value
+	}
+	return name
+}
+
+func hasStoredData(o *dwg.Object) bool {
+	if len(o.Thumbnail) > 0 {
+		return true
+	}
+	b, ok := o.Body.(*dwg.Acis)
+	return ok && !b.Empty && b.Version == 2 && len(b.Data.File) > 0
+}
 
 func entityTextStyle(body dwg.Body) *dwg.Ref {
 	switch b := body.(type) {
@@ -45,13 +64,24 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 		mp.preHandle(m, x, o)
 	}
 	w.Handle(mp.handleCode, o.Handle)
-	if layer, ok := o.Body.(*dwg.Layer); ok {
-		if alias, found := x.names[o.Handle]; found && alias != layer.Name {
-			w.Str(102, duplicateLayerGroup)
-			w.Str(300, alias)
-			w.Str(301, layer.Name)
-			w.Str(102, "}")
+	var nativeName, group string
+	switch b := o.Body.(type) {
+	case *dwg.Layer:
+		nativeName, group = b.Name, duplicateLayerGroup
+	case *dwg.BlockHeader:
+		if !strings.HasPrefix(b.Name, "*") {
+			nativeName, group = b.Name, duplicateBlockGroup
 		}
+	}
+	if alias, ok := x.names[o.Handle]; group != "" && ok && alias != nativeName {
+		w.Str(102, group)
+		w.Str(300, alias)
+		w.Str(301, nativeName)
+		w.Str(102, "}")
+	}
+	if x.d.Version.R2013 && !o.HasDS && hasStoredData(o) {
+		w.Str(102, noDataStoreFlagGroup)
+		w.Str(102, "}")
 	}
 	if layout, ok := o.Body.(*dwg.Layout); ok {
 		x.exportLayoutViewports(w, layout)
@@ -155,6 +185,10 @@ func (x *ctx) importRecord(r *dxf.Record, entity bool) *dwg.Object {
 	// table records written by AutoCAD carry the "referenced" bit (64); DXF does not, so set it
 	if record, ok := o.Body.(symbolTableRecord); ok {
 		record.SymbolTableEntry().Flag64 = true
+	}
+	if x.d.Version.R2013 {
+		o.Thumbnail = x.thumbnails[o.Handle]
+		o.HasDS = hasStoredData(o) && !slices.Contains(r.Groups, dxf.Group{Code: 102, Value: noDataStoreFlagGroup})
 	}
 	fixNullRefs(reflect.ValueOf(o.Body))
 	if _, ok := o.Body.(*dwg.BlockHeader); ok {

@@ -12,6 +12,89 @@ import (
 	"github.com/LeeBhin/dwgconv/internal/dxf"
 )
 
+func TestDuplicateBlockNamesKeepBothInsertTargets(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	d.Add(&dwg.Object{Type: 0x30, Handle: 1, Body: &dwg.TableControl{Entries: []dwg.Ref{{H: 12}, {H: 10}, {H: 11}}}})
+	for i, n := range []string{"valve", "DWGCONV_BLOCK_A", "VALVE"} {
+		h := uint64(10 + i)
+		d.Add(&dwg.Object{Type: 0x31, Handle: h, Body: &dwg.BlockHeader{TableEntry: dwg.TableEntry{Name: n}, Block: dwg.Ref{H: h + 20}}})
+	}
+	x := newCtx(d)
+	alias := x.names[10]
+	if alias == "valve" || alias == "DWGCONV_BLOCK_A" || x.names[12] != "VALVE" {
+		t.Fatal(x.names)
+	}
+	rec := func(o *dwg.Object) *dxf.Record {
+		var buf bytes.Buffer
+		w := dxf.NewWriter(&buf)
+		if !x.exportRecord(w, o) {
+			t.Fatal("could not export object")
+		}
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		groups := parseGroups(buf.String())
+		return &dxf.Record{Type: groups[0].Value, Groups: groups[1:]}
+	}
+	headers := []*dxf.Record{{Type: "TABLE", Groups: []dxf.Group{{Code: 2, Value: "BLOCK_RECORD"}}}, rec(d.ByHandle[12]), rec(d.ByHandle[10]), rec(d.ByHandle[11])}
+	y := newCtx(dwg.NewDocument("AC1032", 30))
+	y.registerNames(&dxf.File{Sections: []*dxf.Section{{Name: "TABLES", Records: headers}}})
+	for _, r := range headers[1:] {
+		y.d.Add(y.importRecord(r, false))
+	}
+	for _, h := range []uint64{10, 12} {
+		o := &dwg.Object{Type: 7, Handle: h + 50, IsEntity: true, Ent: &dwg.EntityCommon{}, Body: &dwg.Insert{InsertCommon: dwg.InsertCommon{BlockHdr: dwg.Ref{Code: 5, H: h}, Scale: [3]float64{1, 1, 1}}}}
+		r := rec(o)
+		if name, _ := r.Value(2); name != x.names[h] || y.importRecord(r, true).Body.(*dwg.Insert).BlockHdr.H != h {
+			t.Fatalf("wrong INSERT target %X", h)
+		}
+	}
+	b := y.d.ByHandle[10].Body.(*dwg.BlockHeader)
+	b.Block.H = 30
+	begin := &dwg.Block{Name: alias}
+	y.d.Add(&dwg.Object{Handle: 30, Body: begin})
+	y.restoreDuplicateBlockNames()
+	if b.Name != "valve" || begin.Name != "valve" {
+		t.Fatalf("stored block names %q/%q", b.Name, begin.Name)
+	}
+	b.Name = "edited"
+	y.restoreDuplicateBlockNames()
+	if b.Name != "edited" {
+		t.Fatal("lost edited block name")
+	}
+}
+
+func TestDataStoreFlagFollowsExternalGeometry(t *testing.T) {
+	x := newCtx(dwg.NewDocument("AC1032", 30))
+	x.asm = map[uint64][]byte{42: []byte("external modeler data")}
+	r := &dxf.Record{Type: "REGION", Groups: []dxf.Group{{Code: 5, Value: "2A"}, {Code: 100, Value: "AcDbEntity"}, {Code: 100, Value: "AcDbModelerGeometry"}, {Code: 290, Value: "0"}}}
+	if got := x.importRecord(r, true); !got.HasDS {
+		t.Fatal("missing data-store flag for external geometry")
+	}
+	r.Groups = append([]dxf.Group{{Code: 102, Value: noDataStoreFlagGroup}, {Code: 102, Value: "}"}}, r.Groups...)
+	if got := x.importRecord(r, true); got.HasDS {
+		t.Fatal("discarded explicit native data-store flag")
+	}
+	x.asm = nil
+	if got := x.importRecord(r, true); got.HasDS {
+		t.Fatal("data-store flag without external data")
+	}
+}
+
+func TestMTextHeightAndMaterialDataShareOneApplication(t *testing.T) {
+	x := newCtx(dwg.NewDocument("AC1018", 30))
+	x.addName("APPID", "ACAD", 12)
+	r := &dxf.Record{Type: "MTEXT", Groups: []dxf.Group{{Code: 5, Value: "2A"}, {Code: 100, Value: "AcDbEntity"}, {Code: 100, Value: "AcDbMText"}, {Code: 46, Value: "2.5"}, {Code: 1, Value: "sample"}, {Code: 1001, Value: "ACAD"}, {Code: 1000, Value: "RTMaterial"}, {Code: 1005, Value: "0"}}}
+	got := x.importRecord(r, true)
+	if len(got.EED) != 1 || got.EED[0].App.H != 12 {
+		t.Fatalf("expected a single ACAD application, got %d", len(got.EED))
+	}
+	gs, ok := eedToGroups(got.EED[0].Data, false, x.d.Text)
+	if !ok || len(acadBlock(x, got, "ACAD_MTEXT_DEFINED_HEIGHT")) != 2 || !slices.Contains(gs, dxf.Group{Code: 1000, Value: "RTMaterial"}) {
+		t.Fatal("height or material data missing")
+	}
+}
+
 func TestDuplicateLayerNamesKeepEntityReferences(t *testing.T) {
 	d := dwg.NewDocument("AC1032", 30)
 	control := &dwg.TableControl{Entries: []dwg.Ref{{H: 12}, {H: 10}, {H: 11}}}

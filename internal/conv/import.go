@@ -102,9 +102,6 @@ func FromDXF(f *dxf.File, version string) (dwgData []byte, warnings []string, er
 			warn = append(warn, r.Type+"(type)")
 			return nil
 		}
-		if thumbnail := x.thumbnails[o.Handle]; d.Version.R2013 && len(thumbnail) != 0 {
-			o.Thumbnail, o.HasDS = thumbnail, true
-		}
 		d.Add(o)
 		return o
 	}
@@ -241,6 +238,7 @@ func FromDXF(f *dxf.File, version string) (dwgData []byte, warnings []string, er
 	}
 	x.restoreTableStyleMaps()
 	x.finishBlockHeaders()
+	x.restoreDuplicateBlockNames()
 	fixNullRefs(reflect.ValueOf(&x.hdr.Vars)) // header handles: no code-0 null references either
 	x.markSavedByObjectVersion()
 	// dictionary entries pointing to objects the DXF did not carry are dropped (AUDIT erases them)
@@ -400,6 +398,26 @@ func (x *ctx) registerNames(f *dxf.File) {
 				if name, ok := r.Value(2); ok {
 					x.addName("MLINESTYLE", name, r.Handle(5))
 				}
+			}
+		}
+	}
+}
+
+// Standard names continue to resolve INSERTs while the BLOCKS section loads.
+func (x *ctx) restoreDuplicateBlockNames() {
+	for h, original := range x.originalBlockNames {
+		record := x.d.ByHandle[h]
+		if record == nil {
+			continue
+		}
+		b, ok := record.Body.(*dwg.BlockHeader)
+		if !ok || b.Name != x.names[h] {
+			continue
+		}
+		b.Name = original
+		if begin := x.d.ByHandle[b.Block.H]; begin != nil {
+			if block, ok := begin.Body.(*dwg.Block); ok && block.Name == x.names[h] {
+				block.Name = original
 			}
 		}
 	}

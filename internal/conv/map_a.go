@@ -447,13 +447,7 @@ func addACADBlock(x *ctx, o *dwg.Object, name string, inner []dxf.Group) {
 	gs := append([]dxf.Group{{Code: 1000, Value: name + "_BEGIN"}}, inner...)
 	gs = append(gs, dxf.Group{Code: 1000, Value: name + "_END"})
 	data := groupsToEED(gs, x.d.Version.R2007, x.d.Text)
-	for i, e := range o.EED {
-		if e.App.H == app {
-			o.EED[i].Data = append(append([]byte(nil), e.Data...), data...)
-			return
-		}
-	}
-	o.EED = append(o.EED, dwg.EED{App: dwg.Ref{Code: 5, H: app}, Data: data})
+	appendAppData(o, app, data)
 }
 
 func g70(v int) dxf.Group     { return dxf.Group{Code: 1070, Value: strconv.Itoa(v)} }

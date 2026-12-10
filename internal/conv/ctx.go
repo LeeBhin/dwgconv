@@ -26,9 +26,10 @@ type ctx struct {
 	// measurement is $MEASUREMENT (stored in AcDb:Template, not the header).
 	measurement int16
 	// outVersion is the DWG version being written (import only).
-	outVersion       string
-	importErr        error
-	fileDependencies []byte
+	outVersion         string
+	importErr          error
+	fileDependencies   []byte
+	originalBlockNames map[uint64]string // original DWG names of aliased block records during import
 	// omitted is the set of objects ODA leaves out of the DXF (computed lazily, see eODAOmits).
 	omitted map[uint64]bool
 	// blockOwner maps entities (and BLOCK/ENDBLK) to the block record listing them.
@@ -76,7 +77,7 @@ func newCtx(d *dwg.Document) *ctx {
 		}
 	}
 	x.numberBlockNames()
-	x.disambiguateLayerNames()
+	x.disambiguateSymbolNames()
 	if x.ps != 0 {
 		x.byName["BLOCK_RECORD"]["*PAPER_SPACE"] = x.ps // several records share the name; the active one wins
 	}
@@ -116,37 +117,45 @@ func (x *ctx) addName(table, name string, h uint64) {
 // nameKey is the lookup key of a table record name: case-insensitive, \U+XXXX escapes resolved.
 func nameKey(name string) string { return strings.ToUpper(dxf.UnescapeU(name)) }
 
-// DWG entities refer to layer handles. DXF entities refer to names. Keep the
-// first entry in layer-table order under its real name (especially layer 0)
-// and give later duplicates distinct names throughout the DXF.
-func (x *ctx) disambiguateLayerNames() {
+// DWG uses handles for layer and block references. DXF uses names. Keep the
+// first table entry under its original name (especially layer 0) and give
+// later duplicates an unambiguous name throughout the DXF.
+func (x *ctx) disambiguateSymbolNames() {
 	for _, o := range x.d.Objects {
-		if o.Type != 0x32 {
+		var table, prefix string
+		switch o.Type {
+		case 0x30:
+			table, prefix = "BLOCK_RECORD", "DWGCONV_BLOCK_"
+		case 0x32:
+			table, prefix = "LAYER", "DWGCONV_LAYER_"
+		default:
 			continue
 		}
 		first := make(map[string]uint64)
 		for _, r := range controlEntries(o) {
 			record := x.d.ByHandle[r.H]
-			if record == nil {
+			if record == nil || record.Type != o.Type+1 {
 				continue
 			}
-			layer, ok := record.Body.(*dwg.Layer)
-			if !ok || x.names[r.H] != layer.Name {
+			name, ok := entryName(record)
+			if !ok || name == "" || x.names[r.H] != name {
 				continue
 			}
-			name := layer.Name
+			// numberBlockNames already assigned the anonymous and paper space names.
+			if table == "BLOCK_RECORD" && strings.HasPrefix(name, "*") {
+				continue
+			}
 			key := nameKey(name)
 			if h := first[key]; h == 0 || h == r.H {
 				first[key] = r.H
-				x.byName["LAYER"][key] = r.H
+				x.byName[table][key] = r.H
 				continue
 			}
-			prefix := name[:strings.LastIndexByte(name, '|')+1]
-			alias := fmt.Sprintf("%sDWGCONV_LAYER_%X", prefix, r.H)
-			for x.byName["LAYER"][nameKey(alias)] != 0 {
+			alias := fmt.Sprintf("%s%s%X", name[:strings.LastIndexByte(name, '|')+1], prefix, r.H)
+			for x.byName[table][nameKey(alias)] != 0 {
 				alias += "_"
 			}
-			x.addName("LAYER", alias, r.H)
+			x.addName(table, alias, r.H)
 		}
 	}
 }
