@@ -26,8 +26,9 @@ type ctx struct {
 	// measurement is $MEASUREMENT (stored in AcDb:Template, not the header).
 	measurement int16
 	// outVersion is the DWG version being written (import only).
-	outVersion string
-	importErr  error
+	outVersion       string
+	importErr        error
+	fileDependencies []byte
 	// omitted is the set of objects ODA leaves out of the DXF (computed lazily, see eODAOmits).
 	omitted map[uint64]bool
 	// blockOwner maps entities (and BLOCK/ENDBLK) to the block record listing them.

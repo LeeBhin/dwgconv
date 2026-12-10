@@ -49,6 +49,33 @@ func TestShapeFileDoesNotReplaceTheTextStyleWithTheSameName(t *testing.T) {
 	}
 }
 
+func TestNullTextStyleCanBeEditedInDXF(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	d.Add(&dwg.Object{Type: 0x35, Handle: 10, Body: &dwg.Style{TableEntry: dwg.TableEntry{Name: "Standard"}}})
+	x := newCtx(d)
+	o := &dwg.Object{Type: 1, Handle: 20, IsEntity: true, Ent: &dwg.EntityCommon{}, Body: &dwg.Text{}}
+	var out bytes.Buffer
+	w := dxf.NewWriter(&out)
+	x.exportRecord(w, o)
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	g := parseGroups(out.String())
+	r := &dxf.Record{Type: "TEXT", Groups: g[1:]}
+	if s := x.importRecord(r, true).Body.(*dwg.Text).Style; s.H != 0 {
+		t.Fatal("null text style became Standard")
+	}
+	for i, group := range r.Groups {
+		if group == (dxf.Group{Code: 1, Value: ""}) {
+			r.Groups = slices.Insert(r.Groups, i+1, dxf.Group{Code: 7, Value: "Standard"})
+			break
+		}
+	}
+	if s := x.importRecord(r, true).Body.(*dwg.Text).Style; s.H != 10 {
+		t.Fatal("explicitly assigned text style was overridden")
+	}
+}
+
 func TestCachedGraphicsStayInTheirEntitySubclass(t *testing.T) {
 	x := newCtx(dwg.NewDocument("AC1032", 30))
 	graphic := bytes.Repeat([]byte{2, 4, 6}, 110)

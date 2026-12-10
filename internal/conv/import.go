@@ -224,6 +224,9 @@ func FromDXF(f *dxf.File, version string) (dwgData []byte, warnings []string, er
 			if i == 0 {
 				x.hdr.Vars.DictNamedObjects = dwg.Ref{Code: 3, H: o.Handle}
 				if dict, ok := o.Body.(*dwg.Dictionary); ok {
+					if err := x.importFileDependencies(r); err != nil {
+						return nil, nil, err
+					}
 					for k, name := range dict.Names {
 						if fld, ok := rootDictEntries[name]; ok {
 							hv.FieldByName(fld).Set(reflect.ValueOf(dwg.Ref{Code: 5, H: dict.Items[k].H}))
@@ -540,6 +543,9 @@ func (x *ctx) encodeFile(lastSavedBy string, preview *dwg.Preview) ([]byte, erro
 	}
 	list := []sec{
 		{"", 0x7400, 2, nil},
+	}
+	if x.fileDependencies != nil {
+		list = append(list, sec{"AcDb:FileDepList", int32(max(0x80, (len(x.fileDependencies)+127)&^127)), 1, x.fileDependencies})
 	}
 	var project []byte
 	for _, o := range d.Objects {

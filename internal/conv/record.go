@@ -2,10 +2,27 @@ package conv
 
 import (
 	"reflect"
+	"slices"
 
 	"github.com/LeeBhin/dwgconv/internal/dwg"
 	"github.com/LeeBhin/dwgconv/internal/dxf"
 )
+
+const nullTextStyleGroup = "{DWGCONV_NULL_TEXT_STYLE"
+
+func entityTextStyle(body dwg.Body) *dwg.Ref {
+	switch b := body.(type) {
+	case *dwg.Text:
+		return &b.Style
+	case *dwg.Attrib:
+		return &b.Style
+	case *dwg.Attdef:
+		return &b.Style
+	case *dwg.MText:
+		return &b.Style
+	}
+	return nil
+}
 
 type symbolTableRecord interface {
 	SymbolTableEntry() *dwg.TableEntry
@@ -27,6 +44,15 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 		mp.preHandle(m, x, o)
 	}
 	w.Handle(mp.handleCode, o.Handle)
+	if !o.IsEntity && x.hdr != nil && x.d.File != nil && o.Handle == x.hdr.Vars.DictNamedObjects.H {
+		x.exportFileDependencies(w)
+	}
+	if style := entityTextStyle(o.Body); style != nil && style.H == 0 {
+		// DXF normally interprets an absent group 7 as Standard. Some DWGs
+		// deliberately leave the style reference null.
+		w.Str(102, nullTextStyleGroup)
+		w.Str(102, "}")
+	}
 	if proxy, ok := o.Body.(*dwg.ProxyObject); ok {
 		// A fixed proxy can describe the same class and drawing version as a
 		// class instance exported as a proxy. Keep its physical DWG type.
@@ -100,6 +126,11 @@ func (x *ctx) importRecord(r *dxf.Record, entity bool) *dwg.Object {
 	}
 	mp.fields(m, x, o, o.Body)
 	x.xdata(m, o)
+	if style := entityTextStyle(o.Body); style != nil && slices.Contains(r.Groups, dxf.Group{Code: 102, Value: nullTextStyleGroup}) {
+		if _, explicit := r.Value(7); !explicit {
+			*style = dwg.Ref{Code: 5}
+		}
+	}
 	// table records written by AutoCAD carry the "referenced" bit (64); DXF does not, so set it
 	if record, ok := o.Body.(symbolTableRecord); ok {
 		record.SymbolTableEntry().Flag64 = true
