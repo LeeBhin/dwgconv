@@ -367,6 +367,8 @@ var (
 type Preview struct {
 	Base    uint32
 	Entries []PreviewEntry
+	// Some writers retain unused bytes after the logical end of an updated thumbnail.
+	Trailing []byte
 }
 
 type PreviewEntry struct {
@@ -414,9 +416,10 @@ func DecodePreview(data []byte) (*Preview, error) {
 			p.Entries = append(p.Entries, PreviewEntry{Code: e.code, Data: append([]byte(nil), data[off:off+int(e.size)]...)})
 			pos += int(e.size)
 		}
-		if int(size) != pos-20 || !bytes.Equal(data[pos:pos+16], sentinelPreviewEnd) || pos+16 != len(data) {
+		if int(size) != pos-20 || !bytes.HasPrefix(data[pos:], sentinelPreviewEnd) {
 			panic(fmt.Errorf("preview: unexpected layout (size %d, data end %d, len %d)", size, pos, len(data)))
 		}
+		p.Trailing = append([]byte(nil), data[pos+len(sentinelPreviewEnd):]...)
 	})
 	return p, err
 }
@@ -446,7 +449,8 @@ func (p *Preview) Encode() []byte {
 	for _, e := range p.Entries {
 		c.buf = append(c.buf, e.Data...)
 	}
-	return append(c.buf, sentinelPreviewEnd...)
+	c.buf = append(c.buf, sentinelPreviewEnd...)
+	return append(c.buf, p.Trailing...)
 }
 
 // DefaultPreview is a preview with no images.

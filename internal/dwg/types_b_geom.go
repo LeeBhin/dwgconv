@@ -172,6 +172,15 @@ type Spline struct {
 	FitPts     [][3]float64
 }
 
+// FitLayout selects which point arrays are actually stored in the object.
+// R2013 separates the editing method from the on-disk layout.
+func (b *Spline) FitLayout(r2013 bool) bool {
+	if r2013 {
+		return b.KnotParam != 15 && b.Flags1&8 != 0
+	}
+	return b.Scenario == 2
+}
+
 func (b *Spline) data(c *codec, o *Object) {
 	c.BL(&b.Scenario)
 	if c.R2013 {
@@ -180,9 +189,7 @@ func (b *Spline) data(c *codec, o *Object) {
 	}
 	c.BL(&b.Degree)
 	var nFit, nKnots, nCtrl int
-	// R2013+: a spline defined by fit points (Flags1&1) uses the fit layout even though
-	// the stored scenario is 1; the control point block is then absent (observed, spec differs).
-	hasFit := b.Scenario == 2 || (c.R2013 && b.Flags1&1 != 0)
+	hasFit := b.FitLayout(c.R2013)
 	if hasFit {
 		c.BD(&b.FitTol)
 		c.BD3(&b.BegTangent)

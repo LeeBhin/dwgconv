@@ -194,8 +194,8 @@ func attrLockToEED(x *ctx, o *dwg.Object, lock bool) {
 	o.EED = append(o.EED, dwg.EED{App: dwg.Ref{Code: 5, H: app}, Data: data})
 }
 
-// blockFlags builds BLOCK group 70. Bit 2 follows the block's actual non-constant ATTDEFs
-// (as ODA writes it), not the stored BLOCK_RECORD flag.
+// BLOCK group 70 marks a block as having variable attributes when its
+// header enables them and the block contains a non-constant ATTDEF.
 func blockFlags(x *ctx, h *dwg.BlockHeader) int16 {
 	attribs := false
 	for _, e := range h.Entities {
@@ -207,7 +207,7 @@ func blockFlags(x *ctx, h *dwg.BlockHeader) int16 {
 		}
 	}
 	var f int16
-	for i, b := range []bool{h.Anonymous, attribs, h.IsXref, h.XrefOverlaid, h.Xdep, h.Loaded} {
+	for i, b := range []bool{h.Anonymous, h.HasAttribs && attribs, h.IsXref, h.XrefOverlaid, h.Xdep, h.Loaded} {
 		if b {
 			f |= 1 << i
 		}

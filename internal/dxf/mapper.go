@@ -8,8 +8,8 @@ import (
 
 // Mapper binds DXF groups to Go values in either direction, so each record layout is
 // described once. Writing emits groups in call order. Reading consumes the record
-// sequentially: each binding searches forward for its code, but never past the next
-// subclass marker (100), so absent optional groups keep their default.
+// sequentially within its subclass or embedded object, so absent optional
+// groups keep their default even when the next component reuses the code.
 type Mapper struct {
 	w   *Writer
 	rec *Record
@@ -32,7 +32,7 @@ func (m *Mapper) find(code int) int {
 		if c == code {
 			return i
 		}
-		if c == 100 && code != 100 {
+		if c == 100 || c == 101 {
 			return -1
 		}
 	}

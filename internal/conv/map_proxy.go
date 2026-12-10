@@ -1,9 +1,14 @@
 package conv
 
 import (
+	"fmt"
+	"slices"
+
 	"github.com/LeeBhin/dwgconv/internal/dwg"
 	"github.com/LeeBhin/dwgconv/internal/dxf"
 )
+
+const nativeProxyGroup = "{DWGCONV_PROXY_OBJECT"
 
 // Objects of classes whose layout is not decoded (RawBody) are written as ACAD_PROXY_OBJECT /
 // ACAD_PROXY_ENTITY carrying their original bits, as ODA writes them. On import, a proxy whose
@@ -36,6 +41,27 @@ func proxyHandleCode(group int) byte {
 }
 
 func init() {
+	register("ACAD_PROXY_OBJECT", 499, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.ProxyObject) {
+		m.Subclass("AcDbProxyObject")
+		id := int32(499)
+		m.Int32(90, &id)
+		m.Int32(91, &b.ClassID)
+		ver, maint := b.Version, b.MaintVersion
+		if !x.d.Version.R2018 {
+			ver, maint = b.DrawingFormat&0xffff, int32(uint32(b.DrawingFormat)>>16)
+		}
+		m.Int32(71, &ver)
+		m.Int32(97, &maint)
+		if m.Reading() {
+			if x.d.Version.R2018 {
+				b.Version, b.MaintVersion = ver, maint
+			} else {
+				b.DrawingFormat = maint<<16 | ver&0xffff
+			}
+		}
+		m.Bool(70, &b.OrigDataFormat)
+		proxyPayload(m, x, &b.Data, &b.DataBits, &b.Strings, &b.StringBits, &b.ObjIDs)
+	})
 	mp := register("ACAD_PROXY_OBJECT", 0, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.RawBody) {
 		sub, id := "AcDbProxyObject", int32(499)
 		if o.IsEntity {
@@ -50,43 +76,10 @@ func init() {
 		m.Int32(97, &maint)
 		var dxfFormat int16
 		m.Int16(70, &dxfFormat)
-		if !m.Reading() {
-			w := m.Writer()
-			if b.StrBits > 0 {
-				w.Int(162, int64(b.StrBits))
-				w.Binary(311, b.Str)
-			}
-			w.Int(161, int64(b.DataBits))
-			w.Binary(310, b.Data)
-			for _, h := range b.Handles {
-				w.Handle(proxyHandleGroup(h.Code), h.H)
-			}
-			if len(b.Handles) > 0 { // ODA ends the handle list with 94 only when there is one
-				w.Int(94, 0)
-			}
-			return
+		if m.Reading() {
+			o.Type = int(cls)
 		}
-		o.Type = int(cls)
-		var n32 int32
-		if m.Has(162) {
-			m.Int32(162, &n32)
-			b.StrBits = int(n32)
-			m.Binary(311, &b.Str)
-		}
-		m.Int32(161, &n32)
-		b.DataBits = int(n32)
-		m.Binary(310, &b.Data)
-		for len(m.Rest()) > 0 {
-			g := m.Rest()[0]
-			if g.Code == 94 {
-				m.Seek(m.Pos() + 1)
-				break
-			}
-			if g.Code >= 330 && g.Code <= 369 {
-				b.Handles = append(b.Handles, dwg.Ref{Code: proxyHandleCode(g.Code / 10 * 10), H: g.Handle()})
-			}
-			m.Seek(m.Pos() + 1)
-		}
+		proxyPayload(m, x, &b.Data, &b.DataBits, &b.Str, &b.StrBits, &b.Handles)
 	})
 	mp.name = func(o *dwg.Object) string {
 		if o.IsEntity {
@@ -101,7 +94,8 @@ func init() {
 		c, _ := r.Value(91)
 		_, raw := r.Value(161)
 		typ := int((dxf.Group{Value: c}).Int())
-		return raw && (typ >= 500 || dwg.IsOpaqueFixedType(typ))
+		return raw && (typ >= 500 || dwg.IsOpaqueFixedType(typ)) &&
+			!slices.Contains(r.Groups, dxf.Group{Code: 102, Value: nativeProxyGroup})
 	}
 	// the data bits are in the drawing format named by 71; only restorable into that same version
 	mp.accept = func(x *ctx, r *dxf.Record) bool {
@@ -111,5 +105,48 @@ func init() {
 			target = x.d.File.Version
 		}
 		return int((dxf.Group{Value: v}).Int()) == dwg.VersionCode(target)
+	}
+}
+
+func proxyPayload(m *dxf.Mapper, x *ctx, data *[]byte, dataBits *int, str *[]byte, strBits *int, refs *[]dwg.Ref) {
+	if !m.Reading() {
+		w := m.Writer()
+		if *strBits > 0 {
+			w.Int(162, int64(*strBits))
+			w.Binary(311, *str)
+		}
+		w.Int(161, int64(*dataBits))
+		w.Binary(310, *data)
+		for _, h := range *refs {
+			w.Handle(proxyHandleGroup(h.Code), h.H)
+		}
+		if len(*refs) > 0 {
+			w.Int(94, 0)
+		}
+		return
+	}
+	readStream := func(sizeCode, binaryCode int, n *int, dst *[]byte) {
+		var size int32
+		m.Int32(sizeCode, &size)
+		m.Binary(binaryCode, dst)
+		*n = int(size)
+		if size < 0 || (int64(size)+7)/8 != int64(len(*dst)) {
+			x.importErr = fmt.Errorf("proxy: group %d declares %d bits for %d bytes", sizeCode, size, len(*dst))
+		}
+	}
+	if m.Has(162) {
+		readStream(162, 311, strBits, str)
+	}
+	readStream(161, 310, dataBits, data)
+	for len(m.Rest()) > 0 {
+		g := m.Rest()[0]
+		if g.Code < 330 || g.Code > 369 {
+			break
+		}
+		*refs = append(*refs, dwg.Ref{Code: proxyHandleCode(g.Code / 10 * 10), H: g.Handle()})
+		m.Seek(m.Pos() + 1)
+	}
+	if m.Peek(94) {
+		m.Seek(m.Pos() + 1)
 	}
 }

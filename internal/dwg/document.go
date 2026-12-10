@@ -40,18 +40,28 @@ func (o *Object) IsUnownedControl() bool {
 // DecodeUnownedControl validates an XRECORD's native object envelope before
 // restoring it. Edited or renumbered records stay ordinary XRECORDs.
 func (d *Document) DecodeUnownedControl(raw []byte, handle uint64) *Object {
+	o := d.DecodeNativeRecord(raw, handle)
+	if o == nil || !o.IsUnownedControl() {
+		return nil
+	}
+	return o
+}
+
+// DecodeNativeRecord checks the length, checksum and handle of a single
+// same-version object before it can be restored from a DXF XRECORD.
+func (d *Document) DecodeNativeRecord(raw []byte, handle uint64) *Object {
 	if len(raw) < 4 || bits.CRC8(0xC0C1, raw[:len(raw)-2]) != binary.LittleEndian.Uint16(raw[len(raw)-2:]) {
 		return nil
 	}
 	var o *Object
 	err := catch(func() {
 		_, typ, end, err := splitObject(raw, 0, d.Version)
-		if err != nil || end+2 != len(raw) || isEntityType(typ, d.Classes.Classes) || (typ != 0x46 && !IsOpaqueFixedType(typ)) {
+		if err != nil || end+2 != len(raw) || typ < 1 || typ >= 500+len(d.Classes.Classes) {
 			return
 		}
 		o = d.decodeObject(raw, 0)
 	})
-	if err != nil || o == nil || o.DecodeErr != nil || o.Handle != handle || !o.IsUnownedControl() {
+	if err != nil || o == nil || o.DecodeErr != nil || o.Handle != handle {
 		return nil
 	}
 	return o

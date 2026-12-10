@@ -71,15 +71,14 @@ func Decompress(src []byte, outSize int) (out []byte, err error) {
 			off = int(src[p])<<2 | (op&0x0C)>>2
 			p++
 			lc = op & 3
-		case op == 0x10:
-			cb, p = longOffset(src, p)
-			cb += 9
+		case op >= 0x10 && op <= 0x1F:
+			cb = op&7 + 2
+			if op&7 == 0 {
+				cb, p = longOffset(src, p)
+				cb += 9
+			}
 			off, lc, p = twoByteOffset(src, p)
-			off += 0x3FFF
-		case op >= 0x12 && op <= 0x1F:
-			cb = op&0x0F + 2
-			off, lc, p = twoByteOffset(src, p)
-			off += 0x3FFF
+			off += 0x3FFF + (op&8)<<11
 		case op == 0x20:
 			cb, p = longOffset(src, p)
 			cb += 0x21

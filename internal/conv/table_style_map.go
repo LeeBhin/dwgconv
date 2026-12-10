@@ -39,16 +39,31 @@ func withDictItem(dict *dwg.Dictionary, key string, handle uint64) *dwg.Dictiona
 }
 
 func (x *ctx) prepareDXFObjects() {
-	var styles, controls []*dwg.Object
+	var styles, records []*dwg.Object
+	detached := detachedHandles(x.d.Objects, x.d.ByHandle)
+	if len(detached) != 0 {
+		// Block membership takes precedence over a stale owner handle. Also
+		// retain ATTRIB/VERTEX/SEQEND records listed by a live entity.
+		for h := range x.blockOwner {
+			delete(detached, h)
+			if o := x.d.ByHandle[h]; o != nil {
+				sub, seq := ownedSubEntities(o)
+				delete(detached, seq.H)
+				for _, r := range sub {
+					delete(detached, r.H)
+				}
+			}
+		}
+	}
 	for _, o := range x.d.Objects {
 		if _, ok := o.Body.(*dwg.TableStyle); ok && x.d.Version.R2010 {
 			styles = append(styles, o)
 		}
-		if o.IsUnownedControl() {
-			controls = append(controls, o)
+		if o.IsUnownedControl() || (detached[o.Handle] && o.DecodeErr == nil && len(o.Raw) > 0) {
+			records = append(records, o)
 		}
 	}
-	if len(styles)+len(controls) == 0 {
+	if len(styles)+len(records) == 0 {
 		return
 	}
 	// Allocate DXF-only records in a private copy of the handle map.
@@ -56,7 +71,7 @@ func (x *ctx) prepareDXFObjects() {
 	d.ByHandle = maps.Clone(d.ByHandle)
 	d.Objects = slices.Clone(d.Objects)
 	x.d = &d
-	x.wrapUnownedControls(controls)
+	x.wrapNativeRecords(records)
 	if len(styles) > 0 {
 		x.addTableStyleMaps(styles)
 		x.addStyleRecomposeRecord(styles)

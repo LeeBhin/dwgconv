@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 	"unicode/utf16"
 
@@ -391,8 +390,8 @@ func dBlockRecord(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.BlockHeader) {
 	m.Subclass("AcDbSymbolTableRecord")
 	m.Subclass("AcDbBlockTableRecord")
 	name := b.Name
-	if !m.Reading() {
-		name = dAnonName(x, o, name)
+	if !m.Reading() && x.names[o.Handle] != "" {
+		name = x.names[o.Handle]
 	}
 	m.Str(2, &name)
 	if m.Reading() {
@@ -678,37 +677,4 @@ func dUCS(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.UCS) {
 	m.Float(146, &b.Elevation)
 	x.HandleRefOpt(m, 346, &b.BaseUCS, 5)
 	m.Int16Def(71, &b.OrthoType, 0)
-}
-
-// dAnonName returns the DXF name ODA writes for a block record: a "*" name without a number
-// (e.g. "*X", "*D", an extra "*Paper_Space") gets the record's position among the live
-// BLOCK_CONTROL entries appended ("*X469", "*Paper_Space0"). The real model and paper space
-// records are not entries, so they keep their names.
-func dAnonName(x *ctx, o *dwg.Object, name string) string {
-	if len(name) < 2 || name[0] != '*' {
-		return name
-	}
-	for _, r := range name[1:] {
-		if !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r == '_') {
-			return name
-		}
-	}
-	ctl := x.d.ByHandle[o.Owner.H]
-	if ctl == nil {
-		return name
-	}
-	tc, ok := ctl.Body.(*dwg.TableControl)
-	if !ok {
-		return name
-	}
-	i := 0
-	for _, e := range tc.Entries {
-		if e.H == o.Handle {
-			return name + strconv.Itoa(i)
-		}
-		if x.d.ByHandle[e.H] != nil {
-			i++
-		}
-	}
-	return name
 }

@@ -141,8 +141,7 @@ func bAlias(base *mapping, dxfName string, dwgType int) *mapping {
 
 func splineFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Spline) {
 	m.Subclass("AcDbSpline")
-	// fit layout: R2004 scenario 2, or R2013+ Flags1&1 (see the dwg type).
-	fit := b.Scenario == 2 || (x.d.Version.R2013 && b.Flags1&1 != 0)
+	fit := b.FitLayout(x.d.Version.R2013)
 	if fit && !m.Reading() && !b.Closed && !b.Periodic && b.Degree == 3 && b.KnotParam == 0 &&
 		len(b.CtrlPts) == 0 && b.BegTangent == [3]float64{} && b.EndTangent == [3]float64{} {
 		if knots, controls := cubicFitControls(b.FitPts); controls != nil {
@@ -156,7 +155,7 @@ func splineFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Spline) {
 	// splines defined by fit points and sets periodic on closed splines.
 	var flags int16
 	if !m.Reading() {
-		if b.Closed {
+		if b.Closed || (fit && b.Flags1&4 != 0) {
 			flags |= 1 | 2
 		}
 		if b.Periodic {
@@ -173,8 +172,11 @@ func splineFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Spline) {
 		if b.Degree == 1 {
 			flags |= 16
 		}
-		if fit {
-			flags |= 1024 | 32
+		if fit || (x.d.Version.R2013 && b.Flags1&1 != 0) {
+			flags |= 1024
+			if b.KnotParam >= 0 && b.KnotParam <= 2 {
+				flags |= 32 << b.KnotParam
+			}
 		}
 	} else {
 		var n [3]float64
@@ -190,7 +192,7 @@ func splineFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Spline) {
 		m.Float(43, &b.CtrlTol)
 	}
 	if m.Reading() {
-		fit = flags&1024 != 0 || (nk == 0 && nf > 0)
+		fit = nf > 0 && (flags&1024 != 0 || nk == 0)
 	}
 	if fit {
 		m.Float(44, &b.FitTol)
@@ -228,14 +230,31 @@ func splineFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Spline) {
 		b.Scenario, b.Flags1, b.KnotParam = 1, 0, 0
 		if x.d.Version.R2013 {
 			b.KnotParam = 15
+			if flags&1024 != 0 {
+				b.Flags1 = 1
+				switch {
+				case flags&128 != 0:
+					b.KnotParam = 2
+				case flags&64 != 0:
+					b.KnotParam = 1
+				case flags&32 != 0:
+					b.KnotParam = 0
+				}
+			}
 		}
 		if fit {
 			b.Knots, b.CtrlPts, b.Weights, b.Weighted = nil, nil, nil, false
 			b.KnotTol, b.CtrlTol = 0, 0
 			b.Rational, b.Closed, b.Periodic = false, false, false
-			b.Scenario, b.KnotParam = 2, 0
+			b.Scenario = 2
 			if x.d.Version.R2013 {
 				b.Scenario, b.Flags1 = 1, 9
+				if b.KnotParam == 15 {
+					b.KnotParam = 0
+				}
+				if flags&1 != 0 {
+					b.Flags1 |= 4
+				}
 			}
 		}
 	}

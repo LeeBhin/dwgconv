@@ -1,9 +1,34 @@
 package dwg
 
 import (
+	"encoding/hex"
 	"fmt"
 	"testing"
 )
+
+func TestEntityStyleBitOrder(t *testing.T) {
+	// Independent R2018 encodings of three synthetic LINE entities with
+	// group 380 = 1, group 284 = 2 and a ByBlock material, respectively.
+	d := NewDocument("AC1032", 30)
+	for _, tc := range []struct {
+		handle            uint64
+		data              string
+		mat, shadow, plot byte
+	}{
+		{0x8a, "24001604c062a55a001087600000000000000018000000000000a20000000000000000019449c0e548", 0, 0, 2},
+		{0x8d, "24001604c063655a004087600000000000000018000000000000a20000000000000042019449c0f087", 0, 2, 0},
+		{0x8f, "24001604c063e55a200087600000000000000018000000000000a200000000000000a2019449c00175", 1, 0, 0},
+	} {
+		raw, err := hex.DecodeString(tc.data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := d.DecodeNativeRecord(raw, tc.handle)
+		if o == nil || o.Ent == nil || o.Ent.MatFlags != tc.mat || o.Ent.Shadow != tc.shadow || o.Ent.PlotFlags != tc.plot {
+			t.Fatalf("handle %X: material, shadow or plot style was decoded from the wrong bits", tc.handle)
+		}
+	}
+}
 
 // cRoundTrip encodes a synthetic entity and decodes it back, checking that the
 // type's data()/handles() are symmetric. It does not prove spec conformance.
@@ -59,8 +84,9 @@ func TestCTypesRoundTrip(t *testing.T) {
 
 		ac := &Acis{Version: 1, Data: AcisData{Blocks: [][]byte{[]byte("abc"), []byte("def")}},
 			Wireframe: true, PointPresent: true, Point: [3]float64{1, 1, 1}, NumIsolines: 4, IsolinesPresent: true,
-			Wires:  []AcisWire{{Type: 1, Color: 256, Points: [][3]float64{{0, 0, 0}, {1, 1, 1}}, HasTransform: true, Scale: 1}},
-			Empty2: true}
+			Wires:       []AcisWire{{Type: 1, Color: 256, Points: [][3]float64{{0, 0, 0}, {1, 1, 1}}, HasTransform: true, Scale: 1}},
+			Silhouettes: []AcisSilhouette{{VPID: 3}, {VPID: 4, HasWires: true, Wires: []AcisWire{{Type: 1}}}},
+			Empty2:      true}
 		if v.R2007 {
 			ac.HistoryID = Ref{5, 0x40}
 		}

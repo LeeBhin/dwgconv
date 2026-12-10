@@ -41,21 +41,7 @@ func (v *TableValue) code(c *codec) {
 		case 2:
 			c.BD(&v.Double)
 		case 4:
-			if c.w && v.Bytes == nil && v.Str != "" {
-				for _, u := range utf16.Encode([]rune(v.Str)) {
-					v.Bytes = append(v.Bytes, byte(u), byte(u>>8))
-				}
-				v.Bytes = append(v.Bytes, 0, 0)
-			}
-			n := c.BLCount(len(v.Bytes))
-			c.Raw(&v.Bytes, n)
-			if !c.w {
-				u := make([]uint16, 0, len(v.Bytes)/2)
-				for i := 0; i+1 < len(v.Bytes); i += 2 {
-					u = append(u, uint16(v.Bytes[i])|uint16(v.Bytes[i+1])<<8)
-				}
-				v.Str = strings.TrimRight(string(utf16.Decode(u)), "\x00")
-			}
+			codeValueString(c, &v.Str, &v.Bytes)
 		case 8, 16, 32, 512:
 			n := c.BLCount(len(v.Bytes))
 			c.Raw(&v.Bytes, n)
@@ -65,6 +51,25 @@ func (v *TableValue) code(c *codec) {
 		c.BL(&v.Unit)
 		c.TV(&v.Format)
 		c.TV(&v.ValueStr)
+	}
+}
+
+// AcDbValue strings are length-prefixed byte buffers in the data stream,
+// including when the surrounding FIELD or table has a separate string stream.
+func codeValueString(c *codec, str *string, data *[]byte) {
+	if c.w && *data == nil && *str != "" {
+		for _, u := range utf16.Encode([]rune(*str)) {
+			*data = append(*data, byte(u), byte(u>>8))
+		}
+		*data = append(*data, 0, 0)
+	}
+	c.Raw(data, c.BLCount(len(*data)))
+	if !c.w {
+		u := make([]uint16, 0, len(*data)/2)
+		for i := 0; i+1 < len(*data); i += 2 {
+			u = append(u, uint16((*data)[i])|uint16((*data)[i+1])<<8)
+		}
+		*str = strings.TrimRight(string(utf16.Decode(u)), "\x00")
 	}
 }
 

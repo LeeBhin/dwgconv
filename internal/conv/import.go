@@ -68,13 +68,21 @@ func FromDXF(f *dxf.File, version string) (dwgData []byte, warnings []string, er
 	for _, t := range strings.Split(os.Getenv("DWGCONV_SKIP"), ",") {
 		skip[t] = t != ""
 	}
+	omittedTableHelpers := make(map[uint64]bool)
+	if section := f.Section("OBJECTS"); section != nil {
+		for _, r := range section.Records {
+			if r.Type == "TABLECONTENT" || r.Type == "TABLEGEOMETRY" {
+				omittedTableHelpers[r.Handle(5)] = true
+			}
+		}
+	}
 	add := func(r *dxf.Record, entity bool) *dwg.Object {
 		if skip[r.Type] { // diagnostics: leave record types out
 			return nil
 		}
 		// the table's classic groups (and, from R2010, its embedded content) carry what the separate
 		// 2008 round-trip objects repeat: those and their xrecord are left out, as ODA does on write
-		if r.Type == "TABLECONTENT" || r.Type == "TABLEGEOMETRY" || isTableRoundTrip(r) {
+		if r.Type == "TABLECONTENT" || r.Type == "TABLEGEOMETRY" || isTableRoundTrip(r, omittedTableHelpers) {
 			return nil
 		}
 		o := x.importRecord(r, entity)
@@ -228,7 +236,6 @@ func FromDXF(f *dxf.File, version string) (dwgData []byte, warnings []string, er
 		return nil, nil, x.importErr
 	}
 	x.restoreTableStyleMaps()
-	x.restoreUnownedControls()
 	x.finishBlockHeaders()
 	fixNullRefs(reflect.ValueOf(&x.hdr.Vars)) // header handles: no code-0 null references either
 	x.markSavedByObjectVersion()
@@ -256,6 +263,7 @@ func FromDXF(f *dxf.File, version string) (dwgData []byte, warnings []string, er
 		}
 	}
 	x.finishHeaderRefs()
+	x.restoreNativeRecords()
 
 	if len(warn) > 0 {
 		counts := map[string]int{}
@@ -346,6 +354,11 @@ func (x *ctx) registerNames(f *dxf.File) {
 	}
 	if s := f.Section("OBJECTS"); s != nil {
 		for _, r := range s.Records {
+			if r.Type == "MATERIAL" {
+				if name, ok := r.Value(1); ok {
+					x.addName("MATERIAL", name, r.Handle(5))
+				}
+			}
 			if r.Type == "MLINESTYLE" {
 				if name, ok := r.Value(2); ok {
 					x.addName("MLINESTYLE", name, r.Handle(5))

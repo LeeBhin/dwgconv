@@ -180,11 +180,11 @@ func (o *Object) codeCommonData(c *codec) {
 		e.Color.code(c)
 		c.BD(&e.LtypeScale)
 		c.BB(&e.LtypeFlags)
-		c.BB(&e.PlotFlags)
 		if c.R2007 {
 			c.BB(&e.MatFlags)
 			c.RC(&e.Shadow)
 		}
+		c.BB(&e.PlotFlags)
 		if c.R2010 {
 			c.B(&e.FullVS)
 			c.B(&e.FaceVS)
