@@ -11,8 +11,9 @@ import (
 // the grid, the cells with their R2007+ value blocks (301 CELL_VALUE ... 304 ACVALUE_END) and the
 // per-cell overrides. An R2010+ DWG holds the table content instead, so the classic fields are
 // derived from the content before writing and the content is built from them after reading
-// (dwg.Table.ClassicFromContent / ContentFromClassic). Cell groups follow ODA's DXF of the 2007
-// and 2010 samples; the table-level override values (93-96 flags only) are still unmapped.
+// (dwg.Table.ClassicFromContent / ContentFromClassic). The native content group preserves
+// modern cell contents and formatting while the public grid is unchanged. The classic
+// table-level override values (93-96 flags only) are still unmapped.
 
 // classic cell override bits and groups per edge (top, right, bottom, left), as in the DWG codec
 var (
@@ -39,91 +40,95 @@ func init() {
 		m.FloatDef(43, &b.Scale[2], 1)
 		m.AngleDef(50, &b.Rotation, 0)
 		m.Extrusion(&b.Extrusion)
-		m.Subclass("AcDbTable")
-		ver := int16(0)
-		m.Int16Def(280, &ver, 0)
-		x.HandleRef(m, 342, &b.TableStyle, 5)
-		x.HandleRef(m, 343, &b.BlockHeader, 5)
-		m.Point3(11, &b.HorDir)
-		m.Int16(90, &b.Flags)
-		nr := m.Count(91, len(b.RowHeights))
-		nc := m.Count(92, len(b.ColWidths))
-		// the table-level flags precede the grid; bounded so a missing one does not take a cell's
-		end := cGroupIndex(m, 141, 142, 171)
-		cInt32Before(m, 93, &b.TableOverride, end)
-		cInt32Before(m, 94, &b.BorderColorFlags, end)
-		cInt32Before(m, 95, &b.BorderLWFlags, end)
-		cInt32Before(m, 96, &b.BorderVisFlags, end)
-		if m.Reading() {
-			b.RowHeights = make([]float64, nr)
-			b.ColWidths = make([]float64, nc)
-			b.Cells = make([]dwg.TableCell, nr*nc)
-			b.HasTableOverrides = b.TableOverride != 0
-			b.HasBorderColor = b.BorderColorFlags != 0
-			b.HasBorderLW = b.BorderLWFlags != 0
-			b.HasBorderVis = b.BorderVisFlags != 0
-		}
-		for i := range b.RowHeights {
-			m.Float(141, &b.RowHeights[i])
-		}
-		for i := range b.ColWidths {
-			m.Float(142, &b.ColWidths[i])
-		}
-		values := !m.Reading() || m.Has(301) // R2007+ DXF carries a value block per cell
-		for i := range b.Cells {
-			t := &b.Cells[i]
-			m.Int16(171, &t.Type)
-			cellEnd := cGroupIndex(m, 171)
-			m.Byte(172, &t.EdgeFlags)
-			m.Bool(173, &t.Merged)
-			m.Bool(174, &t.Autofit)
-			m.Int32(175, &t.MergedWidth)
-			m.Int32(176, &t.MergedHeight)
-			m.Int32(91, &t.FlagOverride)
-			m.Byte(178, &t.VirtualEdge)
-			m.Angle(145, &t.Rotation)
-			if m.Reading() {
-				t.HasOverride = t.FlagOverride != 0
-			}
-			switch t.Type {
-			case 1:
-				cHandleBefore(m, x, 344, &t.Value, 5, cellEnd)
-				if !values {
-					m.Str(1, &t.Text)
-				}
-			case 2:
-				cHandleBefore(m, x, 340, &t.Value, 5, cellEnd)
-				m.Float(144, &t.BlockScale)
-				n := m.Count(179, len(t.Attrs))
-				if m.Reading() {
-					t.Attrs = make([]dwg.TableAttr, n)
-					t.HasAttrs = n > 0
-				}
-				for k := range t.Attrs {
-					x.HandleRef(m, 331, &t.Attrs[k].AttDef, 4)
-					m.Str(300, &t.Attrs[k].Text)
-				}
-			}
-			cCellOverrides(m, x, t)
-			if values {
-				cCellValue(m, t)
-			}
-			if m.Reading() {
-				if t.CellValue.DataType == 4 && t.Text == "" {
-					t.Text = t.CellValue.Str
-				}
-				switch {
-				case !x.d.Version.R2007: // the value is not stored before R2007
-					t.CellValue = dwg.TableValue{}
-				case t.CellValue.Flags == 0 && t.CellValue.DataType == 0:
-					t.CellValue = cTextValue(t.Text)
-				}
-			}
-		}
+		cTableGrid(m, x, b)
 		if m.Reading() && x.d.Version.R2010 {
 			b.ContentFromClassic()
 		}
 	})
+}
+
+func cTableGrid(m *dxf.Mapper, x *ctx, b *dwg.Table) {
+	m.Subclass("AcDbTable")
+	ver := int16(0)
+	m.Int16Def(280, &ver, 0)
+	x.HandleRef(m, 342, &b.TableStyle, 5)
+	x.HandleRef(m, 343, &b.BlockHeader, 5)
+	m.Point3(11, &b.HorDir)
+	m.Int16(90, &b.Flags)
+	nr := m.Count(91, len(b.RowHeights))
+	nc := m.Count(92, len(b.ColWidths))
+	// the table-level flags precede the grid; bounded so a missing one does not take a cell's
+	end := cGroupIndex(m, 141, 142, 171)
+	cInt32Before(m, 93, &b.TableOverride, end)
+	cInt32Before(m, 94, &b.BorderColorFlags, end)
+	cInt32Before(m, 95, &b.BorderLWFlags, end)
+	cInt32Before(m, 96, &b.BorderVisFlags, end)
+	if m.Reading() {
+		b.RowHeights = make([]float64, nr)
+		b.ColWidths = make([]float64, nc)
+		b.Cells = make([]dwg.TableCell, nr*nc)
+		b.HasTableOverrides = b.TableOverride != 0
+		b.HasBorderColor = b.BorderColorFlags != 0
+		b.HasBorderLW = b.BorderLWFlags != 0
+		b.HasBorderVis = b.BorderVisFlags != 0
+	}
+	for i := range b.RowHeights {
+		m.Float(141, &b.RowHeights[i])
+	}
+	for i := range b.ColWidths {
+		m.Float(142, &b.ColWidths[i])
+	}
+	values := !m.Reading() || m.Has(301) // R2007+ DXF carries a value block per cell
+	for i := range b.Cells {
+		t := &b.Cells[i]
+		m.Int16(171, &t.Type)
+		cellEnd := cGroupIndex(m, 171)
+		m.Byte(172, &t.EdgeFlags)
+		m.Bool(173, &t.Merged)
+		m.Bool(174, &t.Autofit)
+		m.Int32(175, &t.MergedWidth)
+		m.Int32(176, &t.MergedHeight)
+		m.Int32(91, &t.FlagOverride)
+		m.Byte(178, &t.VirtualEdge)
+		m.Angle(145, &t.Rotation)
+		if m.Reading() {
+			t.HasOverride = t.FlagOverride != 0
+		}
+		switch t.Type {
+		case 1:
+			cHandleBefore(m, x, 344, &t.Value, 5, cellEnd)
+			if !values {
+				m.Str(1, &t.Text)
+			}
+		case 2:
+			cHandleBefore(m, x, 340, &t.Value, 5, cellEnd)
+			m.Float(144, &t.BlockScale)
+			n := m.Count(179, len(t.Attrs))
+			if m.Reading() {
+				t.Attrs = make([]dwg.TableAttr, n)
+				t.HasAttrs = n > 0
+			}
+			for k := range t.Attrs {
+				x.HandleRef(m, 331, &t.Attrs[k].AttDef, 4)
+				m.Str(300, &t.Attrs[k].Text)
+			}
+		}
+		cCellOverrides(m, x, t)
+		if values {
+			cCellValue(m, t)
+		}
+		if m.Reading() {
+			if t.CellValue.DataType == 4 && t.Text == "" {
+				t.Text = t.CellValue.Str
+			}
+			switch {
+			case !x.d.Version.R2007: // the value is not stored before R2007
+				t.CellValue = dwg.TableValue{}
+			case t.CellValue.Flags == 0 && t.CellValue.DataType == 0:
+				t.CellValue = cTextValue(t.Text)
+			}
+		}
+	}
 }
 
 // cGroupIndex returns the index of the first group with one of the codes from the cursor on, or

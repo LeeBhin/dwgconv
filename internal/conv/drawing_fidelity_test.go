@@ -12,6 +12,128 @@ import (
 	"github.com/LeeBhin/dwgconv/internal/dxf"
 )
 
+func fidelityRecord(t *testing.T, x *ctx, o *dwg.Object) *dxf.Record {
+	t.Helper()
+	var buf bytes.Buffer
+	w := dxf.NewWriter(&buf)
+	if !x.exportRecord(w, o) {
+		t.Fatalf("could not export %T", o.Body)
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	g := parseGroups(buf.String())
+	return &dxf.Record{Type: g[0].Value, Groups: g[1:]}
+}
+
+func TestBlockDescriptionIsEditable(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	h := &dwg.BlockHeader{TableEntry: dwg.TableEntry{Name: "Valve"}, Description: "Normally closed"}
+	d.Add(&dwg.Object{Type: 0x31, Handle: 10, Body: h})
+	x := newCtx(d)
+	r := fidelityRecord(t, x, &dwg.Object{Type: 4, Handle: 11, IsEntity: true, Owner: dwg.Ref{Code: 4, H: 10}, Ent: &dwg.EntityCommon{}, Body: &dwg.Block{Name: h.Name}})
+	if got, _ := r.Value(4); got != h.Description {
+		t.Fatalf("exported block description %q", got)
+	}
+	for i := range r.Groups {
+		if r.Groups[i].Code == 4 {
+			r.Groups[i].Value = "Normally open"
+		}
+	}
+	x.importRecord(r, true)
+	if h.Description != "Normally open" {
+		t.Fatalf("imported block description %q", h.Description)
+	}
+}
+
+func TestModernTableKeepsRichContentAndRespectsGridEdits(t *testing.T) {
+	d := dwg.NewDocument("AC1024", 30)
+	d.File = &container.File{Version: "AC1024"}
+	d.Classes.Classes = []dwg.Class{{Num: 500, DXFName: "ACAD_TABLE", ItemClass: 0x1F2}}
+	table := &dwg.Table{
+		Scale: [3]float64{1, 1, 1}, Extrusion: [3]float64{0, 0, 1}, HorDir: [3]float64{1, 0, 0},
+		Unknown38: 6, HasBreak: 1, Break: dwg.TableBreak{Options: 1, Spacing: 2},
+		Content: dwg.TableContent{
+			Columns: []dwg.TableColumn{{Name: "Parts", Width: 12}},
+			Rows: []dwg.ContentRow{{Height: 4, Cells: []dwg.ContentCell{{Contents: []dwg.CellContent{
+				{Type: 1, Value: dwg.TableValue{Flags: 6, DataType: 4, Str: "First"}},
+				{Type: 1, Value: dwg.TableValue{Flags: 6, DataType: 4, Str: "Second"}},
+			}}}}},
+		},
+	}
+	src := newCtx(d)
+	r := fidelityRecord(t, src, &dwg.Object{Type: 500, Handle: 20, IsEntity: true, Ent: &dwg.EntityCommon{}, Body: table})
+	// Changing the insertion point leaves the grid and native content intact.
+	for i := range r.Groups {
+		if r.Groups[i].Code == 10 {
+			r.Groups[i].Value = "25.0"
+			break
+		}
+	}
+	for _, version := range []string{"AC1024", "AC1032"} {
+		dest := dwg.NewDocument(version, 30)
+		dest.Classes = d.Classes
+		x := newCtx(dest)
+		x.outVersion = version
+		b := x.importRecord(r, true).Body.(*dwg.Table)
+		cell := b.Content.Rows[0].Cells[0]
+		if b.InsPt[0] != 25 || b.Unknown38 != 6 || b.Break.Spacing != 2 || b.Content.Columns[0].Name != "Parts" ||
+			len(cell.Contents) != 2 || cell.Contents[1].Value.Str != "Second" {
+			t.Fatalf("%s: position, breaks or rich content changed", version)
+		}
+	}
+	for i := range r.Groups {
+		if r.Groups[i].Code == 142 {
+			r.Groups[i].Value = "20.0"
+		}
+	}
+	if b := src.importRecord(r, true).Body.(*dwg.Table); b.Content.Columns[0].Width != 20 {
+		t.Fatal("stored table content replaced an edited column")
+	}
+}
+
+func TestTextKeepsItsStyleWhenStyleNamesCollide(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	control := &dwg.TableControl{Entries: []dwg.Ref{{H: 11}, {H: 10}, {H: 12}}}
+	d.Add(&dwg.Object{Type: 0x34, Handle: 1, Body: control})
+	for i, name := range []string{"standard", "Standard", "STANDARD"} {
+		style := &dwg.Style{TableEntry: dwg.TableEntry{Name: name}, IsShapeFile: i == 2}
+		d.Add(&dwg.Object{Type: 0x35, Handle: uint64(10 + i), Body: style})
+	}
+	x := newCtx(d)
+	styles := []*dxf.Record{{Type: "TABLE", Groups: []dxf.Group{{Code: 2, Value: "STYLE"}}}}
+	for _, ref := range control.Entries {
+		styles = append(styles, fidelityRecord(t, x, d.ByHandle[ref.H]))
+	}
+	y := newCtx(dwg.NewDocument("AC1032", 30))
+	y.registerNames(&dxf.File{Sections: []*dxf.Section{{Name: "TABLES", Records: styles}}})
+	for _, r := range styles[1:] {
+		o := y.importRecord(r, false)
+		y.d.Add(o)
+		if o.Body.(*dwg.Style).Name != d.ByHandle[o.Handle].Body.(*dwg.Style).Name {
+			t.Fatalf("style %X lost its stored name", o.Handle)
+		}
+	}
+	for _, ref := range control.Entries {
+		a := &dwg.Text{}
+		a.Style = ref
+		r := fidelityRecord(t, x, &dwg.Object{Type: 1, Handle: 21, IsEntity: true, Ent: &dwg.EntityCommon{}, Body: a})
+		if got := y.importRecord(r, true).Body.(*dwg.Text).Style.H; got != ref.H {
+			t.Fatalf("imported text style %X, want %X", got, ref.H)
+		}
+		if ref.H == 12 {
+			for i := range r.Groups {
+				if r.Groups[i].Code == 7 {
+					r.Groups[i].Value = x.names[10]
+				}
+			}
+			if got := y.importRecord(r, true).Body.(*dwg.Text).Style.H; got != 10 {
+				t.Fatalf("imported edited text style %X", got)
+			}
+		}
+	}
+}
+
 func TestDuplicateBlockNamesKeepBothInsertTargets(t *testing.T) {
 	d := dwg.NewDocument("AC1032", 30)
 	d.Add(&dwg.Object{Type: 0x30, Handle: 1, Body: &dwg.TableControl{Entries: []dwg.Ref{{H: 12}, {H: 10}, {H: 11}}}})

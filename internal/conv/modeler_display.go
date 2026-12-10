@@ -42,20 +42,7 @@ func (x *ctx) restoreModelerDisplay(r *dxf.Record, o *dwg.Object, b *dwg.Acis) {
 		g[1] != (dxf.Group{Code: 2, Value: x.outVersion}) {
 		return
 	}
-	g = g[2:]
-	var raw []byte
-	for len(g) > 0 && g[0].Code == 310 {
-		chunk, err := hex.DecodeString(g[0].Value)
-		if err != nil {
-			return
-		}
-		raw = append(raw, chunk...)
-		g = g[1:]
-	}
-	if len(g) == 0 || g[0] != (dxf.Group{Code: 102, Value: "}"}) {
-		return
-	}
-	packet := x.d.DecodeNativeRecord(raw, o.Handle)
+	packet := readNativeGroup(x.d, g[2:], o.Handle)
 	if packet == nil || packet.Type != o.Type {
 		return
 	}
@@ -64,4 +51,21 @@ func (x *ctx) restoreModelerDisplay(r *dxf.Record, o *dwg.Object, b *dwg.Acis) {
 	if o.Type != 0x26 || b.HistoryID.H == stored.HistoryID.H {
 		b.HasHistory, b.HistoryID = stored.HasHistory, stored.HistoryID
 	}
+}
+
+// readNativeGroup decodes the binary chunks through the closing application-group delimiter.
+func readNativeGroup(d *dwg.Document, g []dxf.Group, handle uint64) *dwg.Object {
+	var raw []byte
+	for len(g) > 0 && g[0].Code == 310 {
+		chunk, err := hex.DecodeString(g[0].Value)
+		if err != nil {
+			return nil
+		}
+		raw = append(raw, chunk...)
+		g = g[1:]
+	}
+	if len(g) == 0 || g[0] != (dxf.Group{Code: 102, Value: "}"}) {
+		return nil
+	}
+	return d.DecodeNativeRecord(raw, handle)
 }

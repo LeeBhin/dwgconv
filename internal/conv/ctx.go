@@ -117,7 +117,7 @@ func (x *ctx) addName(table, name string, h uint64) {
 // nameKey is the lookup key of a table record name: case-insensitive, \U+XXXX escapes resolved.
 func nameKey(name string) string { return strings.ToUpper(dxf.UnescapeU(name)) }
 
-// DWG uses handles for layer and block references. DXF uses names. Keep the
+// DWG uses handles for layer, block and text style references. DXF uses names. Keep the
 // first table entry under its original name (especially layer 0) and give
 // later duplicates an unambiguous name throughout the DXF.
 func (x *ctx) disambiguateSymbolNames() {
@@ -128,6 +128,8 @@ func (x *ctx) disambiguateSymbolNames() {
 			table, prefix = "BLOCK_RECORD", "DWGCONV_BLOCK_"
 		case 0x32:
 			table, prefix = "LAYER", "DWGCONV_LAYER_"
+		case 0x34:
+			table, prefix = "STYLE", "DWGCONV_STYLE_"
 		default:
 			continue
 		}
@@ -135,6 +137,9 @@ func (x *ctx) disambiguateSymbolNames() {
 		for _, r := range controlEntries(o) {
 			record := x.d.ByHandle[r.H]
 			if record == nil || record.Type != o.Type+1 {
+				continue
+			}
+			if style, ok := record.Body.(*dwg.Style); ok && style.IsShapeFile {
 				continue
 			}
 			name, ok := entryName(record)

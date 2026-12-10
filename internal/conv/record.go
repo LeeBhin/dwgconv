@@ -11,6 +11,8 @@ import (
 
 const nullTextStyleGroup = "{DWGCONV_NULL_TEXT_STYLE"
 const duplicateLayerGroup = "{DWGCONV_LAYER_NAME"
+const duplicateStyleGroup = "{DWGCONV_STYLE_NAME"
+const shapeTextStyleGroup = "{DWGCONV_TEXT_SHAPE_STYLE"
 const duplicateBlockGroup = "{DWGCONV_BLOCK_NAME"
 const noDataStoreFlagGroup = "{DWGCONV_NO_ACDS_FLAG"
 
@@ -66,6 +68,10 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 	w.Handle(mp.handleCode, o.Handle)
 	var nativeName, group string
 	switch b := o.Body.(type) {
+	case *dwg.Style:
+		if !b.IsShapeFile {
+			nativeName, group = b.Name, duplicateStyleGroup
+		}
 	case *dwg.Layer:
 		nativeName, group = b.Name, duplicateLayerGroup
 	case *dwg.BlockHeader:
@@ -89,14 +95,27 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 	if b, ok := o.Body.(*dwg.Acis); ok && x.d.Version.R2013 && b.Version == 2 {
 		x.exportModelerDisplay(w, o, b)
 	}
+	if b, ok := o.Body.(*dwg.Table); ok && x.d.Version.R2010 && x.d.File != nil {
+		x.exportTableContent(w, o, b)
+	}
 	if !o.IsEntity && x.hdr != nil && x.d.File != nil && o.Handle == x.hdr.Vars.DictNamedObjects.H {
 		x.exportFileDependencies(w)
 	}
-	if style := entityTextStyle(o.Body); style != nil && style.H == 0 {
-		// DXF normally interprets an absent group 7 as Standard. Some DWGs
-		// deliberately leave the style reference null.
-		w.Str(102, nullTextStyleGroup)
-		w.Str(102, "}")
+	if style := entityTextStyle(o.Body); style != nil {
+		if style.H == 0 {
+			// An absent DXF group 7 normally resolves to Standard.
+			w.Str(102, nullTextStyleGroup)
+			w.Str(102, "}")
+		} else if record := x.d.ByHandle[style.H]; record != nil {
+			// A shape-file style has no DXF text style name. Some DWGs still use
+			// it for text, even alongside a regular style of the same name.
+			if shape, ok := record.Body.(*dwg.Style); ok && shape.IsShapeFile {
+				w.Str(102, shapeTextStyleGroup)
+				w.Str(300, shape.Name)
+				w.Handle(340, style.H)
+				w.Str(102, "}")
+			}
+		}
 	}
 	if b, ok := o.Body.(*dwg.MText); ok && x.d.Version.R2018 && !b.NotAnnotative != x.mtextAnnotativeXData(o) {
 		// Some original DWGs have a native annotation flag that differs from their xdata.
@@ -135,6 +154,27 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 	mp.fields(m, x, o, o.Body)
 	x.xdata(m, o)
 	return true
+}
+
+func (x *ctx) restoreTextStyle(r *dxf.Record, style *dwg.Ref) {
+	name, explicit := r.Value(7)
+	if !explicit {
+		if slices.Contains(r.Groups, dxf.Group{Code: 102, Value: nullTextStyleGroup}) {
+			*style = dwg.Ref{Code: 5}
+		}
+		return
+	}
+	i := slices.Index(r.Groups, dxf.Group{Code: 102, Value: shapeTextStyleGroup})
+	if i < 0 || i+3 >= len(r.Groups) || r.Groups[i+1] != (dxf.Group{Code: 300, Value: name}) ||
+		r.Groups[i+2].Code != 340 || r.Groups[i+3] != (dxf.Group{Code: 102, Value: "}"}) {
+		return
+	}
+	h := r.Groups[i+2].Handle()
+	if record := x.d.ByHandle[h]; record != nil {
+		if shape, ok := record.Body.(*dwg.Style); ok && shape.IsShapeFile && shape.Name == name {
+			*style = dwg.Ref{Code: 5, H: h}
+		}
+	}
 }
 
 // importRecord builds an object from a DXF record using the registered mapping for its type.
@@ -176,12 +216,14 @@ func (x *ctx) importRecord(r *dxf.Record, entity bool) *dwg.Object {
 		o.Owner = dwg.Ref{Code: 4, H: owner}
 	}
 	mp.fields(m, x, o, o.Body)
-	x.xdata(m, o)
-	if style := entityTextStyle(o.Body); style != nil && slices.Contains(r.Groups, dxf.Group{Code: 102, Value: nullTextStyleGroup}) {
-		if _, explicit := r.Value(7); !explicit {
-			*style = dwg.Ref{Code: 5}
-		}
+	if b, ok := o.Body.(*dwg.Table); ok && x.d.Version.R2010 {
+		x.restoreTableContent(r, o, b)
 	}
+	x.xdata(m, o)
+	if style := entityTextStyle(o.Body); style != nil {
+		x.restoreTextStyle(r, style)
+	}
+
 	// table records written by AutoCAD carry the "referenced" bit (64); DXF does not, so set it
 	if record, ok := o.Body.(symbolTableRecord); ok {
 		record.SymbolTableEntry().Flag64 = true

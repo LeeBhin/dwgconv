@@ -376,6 +376,11 @@ func dStyle(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Style) {
 	const shapeStyle = "{DWGCONV_SHAPE_STYLE"
 	var f int16
 	entry := b.TableEntry
+	if !m.Reading() && !b.IsShapeFile {
+		if alias, ok := x.names[o.Handle]; ok {
+			entry.Name = alias
+		}
+	}
 	if b.IsShapeFile {
 		f |= 1
 		if !m.Reading() && entry.Name != "" {
@@ -394,6 +399,9 @@ func dStyle(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Style) {
 		b.TableEntry = entry
 		b.IsShapeFile = f&1 != 0
 		b.Vertical = f&4 != 0
+		if !b.IsShapeFile {
+			b.Name = storedSymbolName(m.Record(), duplicateStyleGroup, entry.Name)
+		}
 		if b.IsShapeFile && b.Name == "" {
 			b.Name = groupString(m.Record().Groups, shapeStyle)
 		}

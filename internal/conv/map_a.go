@@ -51,6 +51,9 @@ func init() {
 		m.Str(3, &name)
 		path := hdr.XrefPath
 		m.Str(1, &path)
+		if m.Reading() || hdr.Description != "" {
+			m.Str(4, &hdr.Description)
+		}
 		if m.Reading() {
 			b.Name = name
 			// The BLOCK_RECORD owner carries these values in DWG; the record keeps the unnumbered
