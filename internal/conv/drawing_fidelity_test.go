@@ -243,6 +243,23 @@ func TestMTextAnnotationStateSurvivesDXF(t *testing.T) {
 	}
 }
 
+func TestLegacyMTextUnicodeEscapeWithInlineFont(t *testing.T) {
+	var out bytes.Buffer
+	w := dxf.NewWriter(&out)
+	w.UnescapeU = true
+	text := strings.Repeat("A", 246) + `{\fArial|b0|i0|c0|p34;\U+00B0}C`
+	mtextValue(dxf.NewWriteMapper(w), &text)
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	groups := parseGroups(out.String())
+	var got string
+	mtextValue(dxf.NewReadMapper(&dxf.Record{Groups: groups}), &got)
+	if len(groups) != 2 || got != text {
+		t.Fatalf("explicit glyph changed across MTEXT chunks: %q", got)
+	}
+}
+
 func TestSplineFitMethodWithStoredControlPoints(t *testing.T) {
 	d := dwg.NewDocument("AC1032", 30)
 	x := &ctx{d: d}

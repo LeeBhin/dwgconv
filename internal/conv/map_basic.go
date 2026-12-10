@@ -34,7 +34,7 @@ func textFields(m *dxf.Mapper, x *ctx, t *dwg.TextCommon, attribute bool) {
 	ins := [3]float64{t.Insertion[0], t.Insertion[1], t.Elevation}
 	m.Point3(10, &ins)
 	m.Float(40, &t.Height)
-	m.Str(1, &t.Value)
+	m.DrawingText(1, &t.Value)
 	m.AngleDef(50, &t.Rotation, 0)
 	m.FloatDef(41, &t.WidthFact, 1)
 	m.AngleDef(51, &t.Oblique, 0)

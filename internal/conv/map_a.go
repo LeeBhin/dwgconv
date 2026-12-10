@@ -126,7 +126,7 @@ func init() {
 		m.Subclass("AcDbFcf")
 		x.NameRef(m, 3, &b.DimStyle, "DIMSTYLE", 5)
 		m.Point3(10, &b.Insertion)
-		m.Str(1, &b.Value)
+		m.DrawingText(1, &b.Value)
 		m.Extrusion(&b.Extrusion)
 		m.Point3(11, &b.XDir)
 	})
@@ -495,10 +495,10 @@ func mtextValue(m *dxf.Mapper, v *string) {
 				i += sz
 			}
 			piece := s[:i]
-			m.Str(3, &piece)
+			m.DrawingText(3, &piece)
 			s = s[i:]
 		}
-		m.Str(1, &s)
+		m.DrawingText(1, &s)
 		return
 	}
 	var sb strings.Builder
