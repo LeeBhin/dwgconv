@@ -203,6 +203,36 @@ func TestDataStoreFlagFollowsExternalGeometry(t *testing.T) {
 	}
 }
 
+func TestClosedSplineKeepsItsNativePeriodicityAndEditingMethod(t *testing.T) {
+	x := newCtx(dwg.NewDocument("AC1032", 30))
+	curve := &dwg.Spline{Scenario: 1, Flags1: 4, KnotParam: 15, Degree: 1, Closed: true, Periodic: true,
+		Knots: []float64{0, 0, 1, 1}, CtrlPts: [][3]float64{{0, 0, 0}, {2, 0, 0}}}
+	r := fidelityRecord(t, x, &dwg.Object{Type: 0x24, Handle: 21, IsEntity: true, Ent: &dwg.EntityCommon{}, Body: curve})
+	b := x.importRecord(r, true).Body.(*dwg.Spline)
+	if !b.Closed || !b.Periodic || b.Flags1 != 4 || !slices.Equal(b.CtrlPts, curve.CtrlPts) {
+		t.Fatal("native spline form changed")
+	}
+	for i := range r.Groups {
+		if r.Groups[i].Code == 70 {
+			r.Groups[i].Value = "24" // planar, linear, open curve
+		}
+	}
+	b = x.importRecord(r, true).Body.(*dwg.Spline)
+	if b.Closed || b.Periodic || b.Flags1 != 0 {
+		t.Fatal("did not honor the edited DXF spline flags")
+	}
+}
+
+func TestOleFrameKeepsNativeModeAndData(t *testing.T) {
+	x := newCtx(dwg.NewDocument("AC1018", 30))
+	frame := &dwg.Ole2Frame{Flags: 2, Mode: 1, Unknown: 2, Data: []byte{3, 2, 1}}
+	r := fidelityRecord(t, x, &dwg.Object{Type: 0x4a, Handle: 20, IsEntity: true, Ent: &dwg.EntityCommon{}, Body: frame})
+	b := x.importRecord(r, true).Body.(*dwg.Ole2Frame)
+	if b.Mode != 1 || b.Unknown != 2 || !bytes.Equal(b.Data, frame.Data) {
+		t.Fatal("OLE frame mode or payload changed")
+	}
+}
+
 func TestMTextHeightAndMaterialDataShareOneApplication(t *testing.T) {
 	x := newCtx(dwg.NewDocument("AC1018", 30))
 	x.addName("APPID", "ACAD", 12)

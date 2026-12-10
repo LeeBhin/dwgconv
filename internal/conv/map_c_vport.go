@@ -9,6 +9,8 @@ import (
 	"github.com/LeeBhin/dwgconv/internal/dxf"
 )
 
+const oleModeGroup = "{DWGCONV_OLE_MODE"
+
 func init() {
 	register("VIEWPORT", 0x22, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.ViewportEnt) {
 		m.Subclass("AcDbViewport")
@@ -97,6 +99,11 @@ func init() {
 		u := int16(b.Unknown)
 		m.Int16(73, &u)
 		b.Unknown = byte(u)
+		if m.Reading() {
+			if v := integerGroup(m.Record().Groups, oleModeGroup, 90); v != nil && v[0] >= math.MinInt16 && v[0] <= math.MaxInt16 {
+				b.Mode = int16(v[0])
+			}
+		}
 		n := int32(len(b.Data))
 		m.Int32(90, &n)
 		if !m.Reading() {

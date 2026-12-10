@@ -3,6 +3,7 @@ package conv
 import (
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/LeeBhin/dwgconv/internal/dwg"
@@ -15,6 +16,24 @@ const duplicateStyleGroup = "{DWGCONV_STYLE_NAME"
 const shapeTextStyleGroup = "{DWGCONV_TEXT_SHAPE_STYLE"
 const duplicateBlockGroup = "{DWGCONV_BLOCK_NAME"
 const noDataStoreFlagGroup = "{DWGCONV_NO_ACDS_FLAG"
+
+func integerGroup(groups []dxf.Group, marker string, codes ...int) []int64 {
+	i := slices.Index(groups, dxf.Group{Code: 102, Value: marker})
+	end := i + 1 + len(codes)
+	if i < 0 || end >= len(groups) || groups[end] != (dxf.Group{Code: 102, Value: "}"}) {
+		return nil
+	}
+	values := make([]int64, len(codes))
+	for j, code := range codes {
+		g := groups[i+1+j]
+		v, err := strconv.ParseInt(strings.TrimSpace(g.Value), 10, 32)
+		if g.Code != code || err != nil {
+			return nil
+		}
+		values[j] = v
+	}
+	return values
+}
 
 func storedSymbolName(r *dxf.Record, group, name string) string {
 	i := slices.Index(r.Groups, dxf.Group{Code: 102, Value: group})
@@ -97,6 +116,14 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 	}
 	if b, ok := o.Body.(*dwg.Table); ok && x.d.Version.R2010 && x.d.File != nil {
 		x.exportTableContent(w, o, b)
+	}
+	if b, ok := o.Body.(*dwg.Spline); ok {
+		writeSplineForm(w, b, x.d.Version.R2013)
+	}
+	if b, ok := o.Body.(*dwg.Ole2Frame); ok && b.Mode != 0 {
+		w.Str(102, oleModeGroup)
+		w.Int(90, int64(b.Mode))
+		w.Str(102, "}")
 	}
 	if !o.IsEntity && x.hdr != nil && x.d.File != nil && o.Handle == x.hdr.Vars.DictNamedObjects.H {
 		x.exportFileDependencies(w)
