@@ -44,7 +44,7 @@ func init() {
 			name = ""
 		}
 		m.Str(2, &name)
-		flags := blockFlags(x, hdr)
+		flags := blockFlags(hdr)
 		m.Int16(70, &flags)
 		base := hdr.BasePoint
 		m.Point3(10, &base)
@@ -195,20 +195,11 @@ func attrLockToEED(x *ctx, o *dwg.Object, lock bool) {
 	o.EED = append(o.EED, dwg.EED{App: dwg.Ref{Code: 5, H: app}, Data: data})
 }
 
-// BLOCK group 70 marks a block as having variable attributes when its
-// header enables them and the block contains a non-constant ATTDEF.
-func blockFlags(x *ctx, h *dwg.BlockHeader) int16 {
-	attribs := false
-	for _, e := range h.Entities {
-		if eo := x.d.ByHandle[e.H]; eo != nil {
-			if ad, ok := eo.Body.(*dwg.Attdef); ok && ad.Flags&2 == 0 {
-				attribs = true
-				break
-			}
-		}
-	}
+// CAD retains the block header's attribute flag after definitions have been
+// removed. Report the stored flag even for a block containing only linework.
+func blockFlags(h *dwg.BlockHeader) int16 {
 	var f int16
-	for i, b := range []bool{h.Anonymous, h.HasAttribs && attribs, h.IsXref, h.XrefOverlaid, h.Xdep, h.Loaded} {
+	for i, b := range []bool{h.Anonymous, h.HasAttribs, h.IsXref, h.XrefOverlaid, h.Xdep, h.Loaded} {
 		if b {
 			f |= 1 << i
 		}

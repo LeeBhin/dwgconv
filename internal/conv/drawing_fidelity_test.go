@@ -438,6 +438,17 @@ func TestAcDsPropertyOrder(t *testing.T) {
 	}
 }
 
+func TestStoredBlockAttributeFlag(t *testing.T) {
+	b := &dwg.BlockHeader{HasAttribs: true, Loaded: true}
+	if got := blockFlags(b); got != 2|32 {
+		t.Fatalf("linework-only block flags: %d", got)
+	}
+	b.HasAttribs = false
+	if got := blockFlags(b); got != 32 {
+		t.Fatalf("disabled block attribute flag: %d", got)
+	}
+}
+
 func TestModelerDisplayRoundTripAndDXFEdits(t *testing.T) {
 	d := dwg.NewDocument("AC1032", 30)
 	d.File = &container.File{Version: "AC1032"}
