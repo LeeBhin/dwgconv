@@ -11,10 +11,12 @@ func TestCaretRoundTrip(t *testing.T) {
 	cases := []struct{ in, out string }{
 		{"{\\Fgdt;r}%%v1%%v2%%v%%v%%v\n10", "{\\Fgdt;r}%%v1%%v2%%v%%v%%v^J10"}, // same as ODA
 		{"a\tb\rc", "a^Ib^Mc"},
-		{"\\S1^2;", "\\S1^2;"}, // MTEXT stack: unchanged
-		{"x^Jy", "x^ Jy"},      // a literal ^J must not read back as a newline
+		{"\\S1^2;", "\\S1^ 2;"}, // MTEXT stacking separator in an ASCII DXF value
+		{"H{\\H0.7x;\\S^2;}O", "H{\\H0.7x;\\S^ 2;}O"},
+		{"x^Jy", "x^ Jy"}, // a literal ^J must not read back as a newline
 		{"^ ", "^  "},
-		{"end^", "end^"},
+		{"end^", "end^ "},
+		{"^^", "^ ^ "},
 	}
 	for _, c := range cases {
 		if got := encodeCaret(c.in); got != c.out {

@@ -154,8 +154,8 @@ func (w *Writer) raw(code int, value string) {
 
 // encodeCaret writes control characters in caret notation like AutoCAD (newline → ^J; TOLERANCE
 // text keeps its line break this way) — a raw newline would split the value and shift every
-// following group. A literal ^ becomes "^ " only where it would otherwise read as a control
-// character, so MTEXT stacks such as \S1^2; stay as they are.
+// following group. Escape every literal caret, including MTEXT stacking separators:
+// CAD readers also interpret a caret followed by a digit as a control sequence.
 func encodeCaret(s string) string {
 	if !strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == '^' }) {
 		return s
@@ -167,7 +167,7 @@ func encodeCaret(s string) string {
 		case c < 0x20:
 			b.WriteByte('^')
 			b.WriteByte(c + 0x40)
-		case c == '^' && i+1 < len(s) && (s[i+1] == ' ' || s[i+1] >= 0x40 && s[i+1] <= 0x5F):
+		case c == '^':
 			b.WriteString("^ ")
 		default:
 			b.WriteByte(c)
