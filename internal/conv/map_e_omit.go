@@ -4,28 +4,16 @@ import (
 	"github.com/LeeBhin/dwgconv/internal/dwg"
 )
 
-// Objects ODA leaves out of its DXF output (observed on the sample drawings). ODA folds round-trip
-// records back into their owners, drops the AcDs data-store tree, SPATIAL_INDEX and MATERIAL tile
-// records, drops dictionary entries whose target is missing, and then omits extension dictionaries
-// (dictionaries owned by a non-dictionary object) that are left without entries; originally empty
-// extension dictionaries are omitted only for some owner types.
+// Some DWG bookkeeping is folded into its owner's DXF fields. Keep original empty
+// extension dictionaries and representable XRECORDs, including material tile settings.
 
 // eRoundTripNames are dictionary entry names whose subtree ODA does not write.
 var eRoundTripNames = map[string]bool{
 	"ACAD_XREC_ROUNDTRIP":    true,
 	"ACAD_MTEXT_2008_RT":     true,
-	"ACAD_LAYOUTSELFREF":     true,
 	"ACAD_2007HEADERVARS_RT": true,
 	"AcDsDecomposeData":      true,
-	"ACDB_RECOMPOSE_DATA":    true, // ODA writes a regenerated record under a new handle
-	// MATERIAL texture tile records
-	"BUMPTILE": true, "DIFFUSETILE": true, "OPACITYTILE": true,
-	"REFLECTIONTILE": true, "REFRACTIONTILE": true, "SPECULARTILE": true,
 }
-
-// eEmptyXDicDropped are the owner types whose originally empty extension dictionary ODA omits
-// (empty ones on LAYOUT, VPORT_CONTROL, INSERT... are kept).
-var eEmptyXDicDropped = map[string]bool{"LAYER": true, "BLOCK_HEADER": true, "TABLESTYLE": true}
 
 // eEmptiedXDicKept are the owner types whose extension dictionary ODA keeps (empty) after
 // dropping its round-trip entries.
@@ -103,7 +91,7 @@ func eComputeOmitted(d *dwg.Document) map[uint64]bool {
 				continue
 			}
 			on := ow.TypeName(d.Classes.Classes)
-			if len(dd.Items) == 0 && !eEmptyXDicDropped[on] || eEmptiedXDicKept[on] {
+			if len(dd.Items) == 0 || eEmptiedXDicKept[on] {
 				continue
 			}
 			live := false

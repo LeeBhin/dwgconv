@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/LeeBhin/dwgconv/internal/dwg"
 	"github.com/LeeBhin/dwgconv/internal/dxf"
 )
 
@@ -19,14 +20,14 @@ import (
 //go:embed acdsdata_schema.dxf
 var acdsSchemaDXF []byte
 
-type asmRecord struct {
-	handle uint64
-	data   []byte
-}
-
-// exportAcds writes the ACDSDATA section when an entity carried binary ACIS data.
+// exportAcds writes binary modeler data and object thumbnails in their respective schemas.
 func (x *ctx) exportAcds(w *dxf.Writer) {
-	if len(x.asmOut) == 0 {
+	for _, o := range x.d.Objects {
+		if len(o.Thumbnail) != 0 {
+			x.acdsOut = append(x.acdsOut, dwg.AcDsRecord{Handle: o.Handle, Data: o.Thumbnail, Schema: dwg.AcDsThumbnail})
+		}
+	}
+	if len(x.acdsOut) == 0 {
 		return
 	}
 	w.Str(0, "SECTION")
@@ -39,23 +40,28 @@ func (x *ctx) exportAcds(w *dxf.Writer) {
 		}
 		w.Group(dxf.Group{Code: code, Value: sc.Text()})
 	}
-	for _, r := range x.asmOut {
+	for _, r := range x.acdsOut {
+		field := "ASM_Data"
+		if r.Schema == dwg.AcDsThumbnail {
+			field = "Thumbnail_Data"
+		}
 		w.Str(0, "ACDSRECORD")
-		w.Int(90, 1) // schema 1: AcDb3DSolid_ASM_Data
+		w.Int(90, int64(r.Schema))
 		w.Str(2, "AcDbDs::ID")
 		w.Int(280, 10)
-		w.Handle(320, r.handle)
-		w.Str(2, "ASM_Data")
+		w.Handle(320, r.Handle)
+		w.Str(2, field)
 		w.Int(280, 15)
-		w.Int(94, int64(len(r.data)))
-		w.Binary(310, r.data)
+		w.Int(94, int64(len(r.Data)))
+		w.Binary(310, r.Data)
 	}
 	w.Str(0, "ENDSEC")
 }
 
-// importAcds collects the ASM_Data records of the ACDSDATA section by entity handle.
+// importAcds collects binary properties of each object, regardless of property order.
 func (x *ctx) importAcds(f *dxf.File) {
 	x.asm = map[uint64][]byte{}
+	x.thumbnails = map[uint64][]byte{}
 	s := f.Section("ACDSDATA")
 	if s == nil {
 		return
@@ -64,23 +70,23 @@ func (x *ctx) importAcds(f *dxf.File) {
 		if r.Type != "ACDSRECORD" {
 			continue
 		}
-		var h uint64
-		var data []byte
-		asm := false
+		h := r.Handle(320)
+		if h == 0 {
+			continue
+		}
+		var field string
 		for _, g := range r.Groups {
 			switch g.Code {
-			case 320:
-				h = g.Handle()
 			case 2:
-				asm = g.Value == "ASM_Data"
+				field = g.Value
 			case 310:
-				if asm {
-					data = append(data, dxf.DecodeBinary(g.Value)...)
+				switch field {
+				case "ASM_Data":
+					x.asm[h] = append(x.asm[h], dxf.DecodeBinary(g.Value)...)
+				case "Thumbnail_Data":
+					x.thumbnails[h] = append(x.thumbnails[h], dxf.DecodeBinary(g.Value)...)
 				}
 			}
-		}
-		if h != 0 && len(data) > 0 {
-			x.asm[h] = data
 		}
 	}
 }

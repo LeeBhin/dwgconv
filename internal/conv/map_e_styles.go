@@ -267,6 +267,14 @@ var eTableBorderEdges = [6]int32{1, 0x20, 4, 8, 0x10, 2}
 func eTableStyleFromR24(x *ctx, b *dwg.TableStyle) {
 	b.HorzMargin = b.TableCell.Margins[1]
 	b.VertMargin = b.TableCell.Margins[0]
+	if b.TableCell.MarginOverride&1 == 0 {
+		// The classic margins are inherited from the data row in this layout.
+		for _, cs := range b.CellStyles {
+			if cs.ID == 3 && cs.MarginOverride&1 != 0 {
+				b.HorzMargin, b.VertMargin = cs.Margins[1], cs.Margins[0]
+			}
+		}
+	}
 	if b.TableCell.PropOverride&0x10000 != 0 {
 		b.FlowDirection = 1
 	}

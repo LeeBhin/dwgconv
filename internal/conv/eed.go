@@ -39,7 +39,8 @@ func eedToGroups(data []byte, r2007 bool, text dwg.TextCodec) (out []dxf.Group, 
 					u[i] = binary.LittleEndian.Uint16(data[p:])
 					p += 2
 				}
-				s = string(utf16.Decode(u))
+				// Some writers include the string terminator in the stored length.
+				s = strings.TrimSuffix(string(utf16.Decode(u)), "\x00")
 			} else {
 				n := int(data[p])
 				p += 3 // length byte + codepage short

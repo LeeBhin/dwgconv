@@ -37,7 +37,7 @@ func cAcis(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Acis) {
 		has := b.GUID != [16]byte{}
 		w.Int(290, map[bool]int64{false: 0, true: 1}[has])
 		w.Str(2, formatGUID(b.GUID))
-		x.asmOut = append(x.asmOut, asmRecord{o.Handle, b.Data.File})
+		x.acdsOut = append(x.acdsOut, dwg.AcDsRecord{Handle: o.Handle, Data: b.Data.File, Schema: dwg.AcDsASM})
 	} else if !m.Reading() {
 		ver := int16(1)
 		m.Int16(70, &ver)

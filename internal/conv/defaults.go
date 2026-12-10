@@ -45,7 +45,7 @@ func withDefaults(f *dxf.File) *dxf.File {
 		}
 	}
 	out := &dxf.File{}
-	for _, name := range []string{"HEADER", "CLASSES", "TABLES", "BLOCKS", "ENTITIES", "OBJECTS"} {
+	for _, name := range []string{"HEADER", "CLASSES", "TABLES", "BLOCKS", "ENTITIES", "OBJECTS", "ACDSDATA", "THUMBNAILIMAGE"} {
 		s := f.Section(name)
 		switch name {
 		case "HEADER", "CLASSES":

@@ -59,6 +59,7 @@ type Object struct {
 	XDicMiss  bool
 	HasDS     bool
 	Owner     Ref
+	Thumbnail []byte // AcDs Thumbnail_Data, associated with this handle in R2013+
 	Ent       *EntityCommon
 	Body      Body
 	StrFlag   bool   // R2007+: string stream present
@@ -166,6 +167,9 @@ func (o *Object) codeCommonData(c *codec) {
 		c.BB(&e.EntMode)
 	}
 	n := c.BLCount(len(o.Reactors))
+	if !c.w && (n < 0 || n > c.hdl.Remaining()/8) {
+		panic("invalid reactor count")
+	}
 	o.Reactors = Slice(c, o.Reactors, n)
 	c.B(&o.XDicMiss)
 	if c.R2013 {

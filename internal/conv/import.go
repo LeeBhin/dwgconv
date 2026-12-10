@@ -93,6 +93,9 @@ func FromDXF(f *dxf.File, version string) (dwgData []byte, warnings []string, er
 			warn = append(warn, r.Type+"(type)")
 			return nil
 		}
+		if thumbnail := x.thumbnails[o.Handle]; d.Version.R2013 && len(thumbnail) != 0 {
+			o.Thumbnail, o.HasDS = thumbnail, true
+		}
 		d.Add(o)
 		return o
 	}
@@ -221,6 +224,11 @@ func FromDXF(f *dxf.File, version string) (dwgData []byte, warnings []string, er
 			}
 		}
 	}
+	if x.importErr != nil {
+		return nil, nil, x.importErr
+	}
+	x.restoreTableStyleMaps()
+	x.restoreUnownedControls()
 	x.finishBlockHeaders()
 	fixNullRefs(reflect.ValueOf(&x.hdr.Vars)) // header handles: no code-0 null references either
 	x.markSavedByObjectVersion()
@@ -261,7 +269,11 @@ func FromDXF(f *dxf.File, version string) (dwgData []byte, warnings []string, er
 		sort.Strings(parts)
 		warnings = parts
 	}
-	dwgData, err = x.encodeFile()
+	preview, err := importPreview(f.Section("THUMBNAILIMAGE"))
+	if err != nil {
+		return nil, warnings, err
+	}
+	dwgData, err = x.encodeFile(headerString(f, "$LASTSAVEDBY"), preview)
 	return dwgData, warnings, err
 }
 
@@ -447,7 +459,7 @@ func filePrefix(version string, maint byte) [0x80]byte {
 	return p
 }
 
-func (x *ctx) encodeFile() ([]byte, error) {
+func (x *ctx) encodeFile(lastSavedBy string, preview *dwg.Preview) ([]byte, error) {
 	d := x.d
 	v := d.Version
 	sort.SliceStable(d.Objects, func(i, j int) bool { return d.Objects[i].Handle < d.Objects[j].Handle })
@@ -487,17 +499,23 @@ func (x *ctx) encodeFile() ([]byte, error) {
 		var recs []dwg.AcDsRecord
 		for _, o := range d.Objects {
 			if a, ok := o.Body.(*dwg.Acis); ok && !a.Empty && a.Version == 2 && len(a.Data.File) > 0 {
-				recs = append(recs, dwg.AcDsRecord{Handle: o.Handle, Data: a.Data.File})
+				recs = append(recs, dwg.AcDsRecord{Handle: o.Handle, Data: a.Data.File, Schema: dwg.AcDsASM})
+			}
+			if len(o.Thumbnail) != 0 {
+				recs = append(recs, dwg.AcDsRecord{Handle: o.Handle, Data: o.Thumbnail, Schema: dwg.AcDsThumbnail})
 			}
 		}
 		if len(recs) > 0 {
 			list = append(list, sec{"AcDb:AcDsPrototype_1b", 0x7400, 2, dwg.BuildAcDs(recs)})
 		}
 	}
+	summary := dwg.DefaultSummaryInfo(hdr.Vars.TDCREATE, now)
+	summary.LastSavedBy = lastSavedBy
+	picture := preview.Encode()
 	list = append(list, []sec{
 		{"AcDb:AppInfo", 0x300, 1, dwg.DefaultAppInfo("DELTAFlow", "", "DELTAFlow").Encode(d.Text)},
-		{"AcDb:Preview", 0x400, 1, dwg.DefaultPreview().Encode()},
-		{"AcDb:SummaryInfo", 0x100, 1, dwg.DefaultSummaryInfo(hdr.Vars.TDCREATE, now).Encode(v, d.Text)},
+		{"AcDb:Preview", int32(max(0x400, (len(picture)+63)&^63)), 1, picture},
+		{"AcDb:SummaryInfo", 0x100, 1, summary.Encode(v, d.Text)},
 		{"AcDb:RevHistory", 0x7400, 2, dwg.DefaultRevHistory().Encode()},
 		{"AcDb:AcDbObjects", 0x7400, 2, objs},
 		{"AcDb:ObjFreeSpace", 0x7400, 2, dwg.DefaultObjFreeSpace(uint64(len(d.Objects)), now).Encode(v)},

@@ -22,8 +22,8 @@ type Class struct {
 	Zombie     bool
 	ItemClass  int16 // 0x1F2 entity, 0x1F3 object
 	Count      int32
-	DwgVer     int16
-	MaintVer   int16
+	DwgVer     int32
+	MaintVer   int32
 	Unk1, Unk2 int32
 }
 
@@ -63,8 +63,10 @@ func (k *Class) code(c *codec) {
 	c.B(&k.Zombie)
 	c.BS(&k.ItemClass)
 	c.BL(&k.Count)
-	c.BS(&k.DwgVer)
-	c.BS(&k.MaintVer)
+	// These are bitlongs on disk. The compact forms look like bitshorts
+	// until a version (e.g. a maintenance release above 256) needs the full width.
+	c.BL(&k.DwgVer)
+	c.BL(&k.MaintVer)
 	c.BL(&k.Unk1)
 	c.BL(&k.Unk2)
 }

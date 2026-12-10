@@ -27,15 +27,24 @@ const (
 	acdsBlobPages = 0xBB106BB1
 )
 
-// AcDsRecord is one data record: the SAB bytes of an entity.
+// Schema numbers in the schema segments embedded by BuildAcDs.
+type AcDsSchema uint32
+
+const (
+	AcDsThumbnail AcDsSchema = iota
+	AcDsASM
+)
+
+// AcDsRecord is a binary property of a drawing object.
 type AcDsRecord struct {
 	Handle uint64
 	Data   []byte
+	Schema AcDsSchema
 }
 
 // ParseAcDs returns the data records by entity handle. Records paged into blob01 segments
 // (over 0x40000 bytes) are left out.
-func ParseAcDs(b []byte) (map[uint64][]byte, error) {
+func ParseAcDs(b []byte) ([]AcDsRecord, error) {
 	le := binary.LittleEndian
 	if len(b) < 0x80 || le.Uint32(b) != acdsSignature {
 		return nil, fmt.Errorf("acds: bad file header")
@@ -49,6 +58,32 @@ func ParseAcDs(b []byte) (map[uint64][]byte, error) {
 	for i := range segs {
 		p := segidxOff + acdsSegHdr + 12*i
 		segs[i] = seg{int(le.Uint64(b[p:])), int(le.Uint32(b[p+8:]))}
+		s := segs[i]
+		if s.off < 0 || s.off > len(b) || s.size > len(b)-s.off {
+			return nil, fmt.Errorf("acds: segment %d out of range", i)
+		}
+	}
+	// Schema IDs are local to the file. The name table in schidx starts at its
+	// system-data alignment offset (16-byte units).
+	var names [][]byte
+	if idx := int(le.Uint32(b[36:])); idx > 0 && idx < nseg {
+		s := segs[idx]
+		d := b[s.off : s.off+s.size]
+		if len(d) >= acdsSegHdr {
+			pos := uint64(le.Uint32(d[32:])) * 16
+			if pos+4 <= uint64(len(d)) {
+				n := le.Uint32(d[pos:])
+				tail := d[pos+4:]
+				for i := uint32(0); i < n; i++ {
+					name, rest, ok := bytes.Cut(tail, []byte{0})
+					if !ok {
+						break
+					}
+					names = append(names, name)
+					tail = rest
+				}
+			}
+		}
 	}
 	if datidxSeg <= 0 || datidxSeg >= nseg {
 		return nil, fmt.Errorf("acds: no data index segment")
@@ -58,7 +93,7 @@ func ParseAcDs(b []byte) (map[uint64][]byte, error) {
 		return nil, fmt.Errorf("acds: data index out of range")
 	}
 	n := int(le.Uint32(b[di:]))
-	out := map[uint64][]byte{}
+	var out []AcDsRecord
 	for k := 0; k < n; k++ {
 		e := di + 8 + 12*k
 		if e+12 > len(b) {
@@ -70,26 +105,35 @@ func ParseAcDs(b []byte) (map[uint64][]byte, error) {
 		}
 		s := segs[segIdx]
 		hdr := s.off + acdsSegHdr + local // record header: size, 1, handle, blob offset
-		if hdr+20 > len(b) {
+		if s.size < acdsSegHdr || hdr+20 > s.off+s.size {
 			return out, fmt.Errorf("acds: record header out of range")
 		}
 		handle := le.Uint64(b[hdr+8:])
 		dataStart := s.off + int(le.Uint32(b[s.off+36:]))<<4 // object data alignment offset
 		rs := dataStart + int(le.Uint32(b[hdr+16:]))
-		if rs+4 > len(b) {
+		if rs+4 > s.off+s.size {
 			return out, fmt.Errorf("acds: record out of range")
 		}
 		size := int(le.Uint32(b[rs:]))
-		if uint32(size) == acdsBlobPages || rs+4+size > len(b) {
+		if uint32(size) == acdsBlobPages || rs+4+size > s.off+s.size {
 			continue
 		}
 		rec := b[rs+4 : rs+4+size]
-		// only the SAB records (schema AcDb3DSolid_ASM_Data); AutoCAD stores thumbnails and other
-		// data here too, so the record is recognized by its header rather than by schema index
-		if !bytes.HasPrefix(rec, []byte("ASM BinaryFile")) && !bytes.HasPrefix(rec, []byte("ACIS BinaryFile")) {
+		id := int(le.Uint32(b[e+8:]))
+		var name string
+		if id >= 0 && id < len(names) {
+			name = string(names[id])
+		}
+		var schema AcDsSchema
+		switch {
+		case name == "AcDb_Thumbnail_Schema":
+			schema = AcDsThumbnail
+		case name == "AcDb3DSolid_ASM_Data", bytes.HasPrefix(rec, []byte("ASM BinaryFile")), bytes.HasPrefix(rec, []byte("ACIS BinaryFile")):
+			schema = AcDsASM
+		default:
 			continue
 		}
-		out[handle] = append([]byte(nil), rec...)
+		out = append(out, AcDsRecord{Handle: handle, Data: bytes.Clone(rec), Schema: schema})
 	}
 	return out, nil
 }
@@ -117,7 +161,7 @@ func acdsPad(seg []byte) []byte {
 	return seg
 }
 
-// BuildAcDs writes the section for the given records (ASM_Data schema, index 1).
+// BuildAcDs writes the thumbnail and ASM schemas and their binary records.
 func BuildAcDs(recs []AcDsRecord) []byte {
 	le := binary.LittleEndian
 	u32 := func(w *bytes.Buffer, v uint32) { _ = binary.Write(w, le, v) }
@@ -125,8 +169,7 @@ func BuildAcDs(recs []AcDsRecord) []byte {
 
 	// data segment (2): record headers, filler to a 16-byte boundary, then the records
 	var entries, blobs bytes.Buffer
-	for i, r := range recs {
-		_ = i
+	for _, r := range recs {
 		u32(&entries, 0x14)
 		u32(&entries, 1)
 		u64(&entries, r.Handle)
@@ -153,36 +196,39 @@ func BuildAcDs(recs []AcDsRecord) []byte {
 	di.Write(acdsSegHeader("datidx", 4, 0, 0, 0))
 	u32(&di, uint32(len(recs)))
 	u32(&di, 0)
-	for i := range recs {
+	for i, r := range recs {
 		u32(&di, 2)
 		u32(&di, uint32(0x14*i))
-		u32(&di, 1)
+		u32(&di, uint32(r.Schema))
 	}
 	datidx := acdsPad(di.Bytes())
 	le.PutUint32(datidx[16:], uint32(len(datidx)))
 
-	// search (7): schema 1 lists every record by sorted index and handle; schema 0 is empty
+	// Each schema has its own record-index and handle lists.
 	var se bytes.Buffer
 	se.Write(acdsSegHeader("search", 7, 0, 0, 0))
 	u32(&se, 2)
-	u32(&se, 1)
-	u64(&se, uint64(len(recs)))
-	for i := range recs {
-		u64(&se, uint64(i))
+	for _, schema := range []AcDsSchema{AcDsASM, AcDsThumbnail} {
+		var indexes []int
+		for i, r := range recs {
+			if r.Schema == schema {
+				indexes = append(indexes, i)
+			}
+		}
+		u32(&se, uint32(schema))
+		u64(&se, uint64(len(indexes)))
+		for _, i := range indexes {
+			u64(&se, uint64(i))
+		}
+		u32(&se, 1)
+		u32(&se, 0)
+		u32(&se, uint32(len(indexes)))
+		for _, i := range indexes {
+			u64(&se, recs[i].Handle)
+			u64(&se, 1)
+			u64(&se, uint64(i))
+		}
 	}
-	u32(&se, 1)
-	u32(&se, 0)
-	u32(&se, uint32(len(recs)))
-	for i, r := range recs {
-		u64(&se, r.Handle)
-		u64(&se, 1)
-		u64(&se, uint64(i))
-	}
-	u32(&se, 0)
-	u64(&se, 0)
-	u32(&se, 1)
-	u32(&se, 0)
-	u32(&se, 0)
 	search := acdsPad(se.Bytes())
 	le.PutUint32(search[16:], uint32(len(search)))
 

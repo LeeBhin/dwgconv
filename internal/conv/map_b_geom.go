@@ -143,6 +143,15 @@ func splineFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Spline) {
 	m.Subclass("AcDbSpline")
 	// fit layout: R2004 scenario 2, or R2013+ Flags1&1 (see the dwg type).
 	fit := b.Scenario == 2 || (x.d.Version.R2013 && b.Flags1&1 != 0)
+	if fit && !m.Reading() && !b.Closed && !b.Periodic && b.Degree == 3 && b.KnotParam == 0 &&
+		len(b.CtrlPts) == 0 && b.BegTangent == [3]float64{} && b.EndTangent == [3]float64{} {
+		if knots, controls := cubicFitControls(b.FitPts); controls != nil {
+			cp := *b
+			cp.Knots, cp.CtrlPts = knots, controls
+			cp.KnotTol, cp.CtrlTol = 1e-9, 1e-10
+			b = &cp
+		}
+	}
 	// DXF 70: 1 closed, 2 periodic, 4 rational, 8 planar, 16 linear; ODA adds 1024|32 for
 	// splines defined by fit points and sets periodic on closed splines.
 	var flags int16
@@ -176,7 +185,7 @@ func splineFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Spline) {
 	nk := m.Count(72, len(b.Knots))
 	nc := m.Count(73, len(b.CtrlPts))
 	nf := m.Count(74, len(b.FitPts))
-	if !fit || m.Reading() {
+	if !fit || len(b.CtrlPts) != 0 || m.Reading() {
 		m.Float(42, &b.KnotTol)
 		m.Float(43, &b.CtrlTol)
 	}

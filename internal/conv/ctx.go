@@ -27,6 +27,7 @@ type ctx struct {
 	measurement int16
 	// outVersion is the DWG version being written (import only).
 	outVersion string
+	importErr  error
 	// omitted is the set of objects ODA leaves out of the DXF (computed lazily, see eODAOmits).
 	omitted map[uint64]bool
 	// blockOwner maps entities (and BLOCK/ENDBLK) to the block record listing them.
@@ -34,9 +35,9 @@ type ctx struct {
 	// auxVersion/auxMaint are the drawing format of the source (AcDb:AuxHeader), written in proxies.
 	auxVersion, auxMaint int
 	// asm is the binary ACIS data of the DXF's ACDSDATA section by entity handle (import);
-	// asmOut collects the entities' binary ACIS data for that section (export).
-	asm    map[uint64][]byte
-	asmOut []asmRecord
+	asm        map[uint64][]byte
+	thumbnails map[uint64][]byte
+	acdsOut    []dwg.AcDsRecord
 }
 
 func newCtx(d *dwg.Document) *ctx {

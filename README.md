@@ -45,6 +45,8 @@ dwgBytes, warnings, err := dwgconv.DXFToDWG(dxfReader, "R2018") // "" = R2018
 
 검증에 쓴 도면 파일은 저장소에 포함하지 않습니다. `.work/orig/sN.dwg` 와 `.work/oda/sN.dxf` 에 직접 넣어서 씁니다.
 
+로컬 도면 전체를 같은 DWG 버전으로 왕복 변환하려면 `DWGCONV_CORPUS`에 파일 또는 폴더 경로를 지정하고 `go test -run TestLocalCorpusRoundTrip -count=1 .`을 실행합니다. 여러 경로는 Windows에서 `;`, Linux와 macOS에서 `:`로 구분합니다. 이 테스트는 하위 폴더까지 읽어 원본 객체의 핸들·유형·소유자와 변환 경고를 확인합니다.
+
 ## 구성
 
 | 경로 | 내용 |

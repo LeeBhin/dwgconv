@@ -27,6 +27,36 @@ type Document struct {
 // newBody returns an empty body for a fixed type, or nil if the type is not decoded.
 var bodyFactory = map[int]func() Body{}
 
+// IsOpaqueFixedType reports whether a fixed DWG object type uses the raw-body codec.
+func IsOpaqueFixedType(typ int) bool {
+	return typ > 0 && typ < 0x1F2 && bodyFactory[typ] == nil
+}
+
+// IsUnownedControl identifies legacy control records without a modern DXF owner.
+func (o *Object) IsUnownedControl() bool {
+	return !o.IsEntity && o.Owner.H == 0 && (o.Type == 0x46 || IsOpaqueFixedType(o.Type)) && len(o.Raw) != 0
+}
+
+// DecodeUnownedControl validates an XRECORD's native object envelope before
+// restoring it. Edited or renumbered records stay ordinary XRECORDs.
+func (d *Document) DecodeUnownedControl(raw []byte, handle uint64) *Object {
+	if len(raw) < 4 || bits.CRC8(0xC0C1, raw[:len(raw)-2]) != binary.LittleEndian.Uint16(raw[len(raw)-2:]) {
+		return nil
+	}
+	var o *Object
+	err := catch(func() {
+		_, typ, end, err := splitObject(raw, 0, d.Version)
+		if err != nil || end+2 != len(raw) || isEntityType(typ, d.Classes.Classes) || (typ != 0x46 && !IsOpaqueFixedType(typ)) {
+			return
+		}
+		o = d.decodeObject(raw, 0)
+	})
+	if err != nil || o == nil || o.DecodeErr != nil || o.Handle != handle || !o.IsUnownedControl() {
+		return nil
+	}
+	return o
+}
+
 // classBodyFactory decodes class-based types by DXF name.
 var classBodyFactory = map[string]func() Body{}
 
@@ -97,12 +127,16 @@ func Decode(f *container.File) (*Document, error) {
 	}
 	if sec := f.Section("AcDb:AcDsPrototype_1b"); sec != nil && d.Version.R2013 {
 		// R2013+: the SAB of each solid is stored here by handle, not in the object
-		if m, err := ParseAcDs(sec.Data); err == nil {
-			for h, data := range m {
-				if o := d.ByHandle[h]; o != nil {
-					if a, ok := o.Body.(*Acis); ok {
-						a.Data, a.Version, a.Empty = AcisData{File: data}, 2, false
-					}
+		if records, err := ParseAcDs(sec.Data); err == nil {
+			for _, rec := range records {
+				o := d.ByHandle[rec.Handle]
+				if o == nil {
+					continue
+				}
+				if rec.Schema == AcDsThumbnail {
+					o.Thumbnail = rec.Data
+				} else if a, ok := o.Body.(*Acis); ok {
+					a.Data, a.Version, a.Empty = AcisData{File: rec.Data}, 2, false
 				}
 			}
 		}

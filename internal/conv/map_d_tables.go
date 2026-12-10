@@ -1,9 +1,13 @@
 package conv
 
 import (
+	"bytes"
+	"encoding/binary"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/LeeBhin/dwgconv/internal/dwg"
 	"github.com/LeeBhin/dwgconv/internal/dxf"
@@ -117,6 +121,9 @@ func dCmcACI(c *dwg.CmColor) int16 {
 	case dNone:
 		return 257
 	case dTrueColor:
+		if c.Index > 0 && c.Index < 256 {
+			return c.Index
+		}
 		if i, ok := dACIRGB[c.RGB&0xFFFFFF]; ok {
 			return i
 		}
@@ -263,55 +270,78 @@ func dLtype(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Ltype) {
 		}
 		var t string
 		if !m.Reading() {
-			t = dLtypeText(b.StringArea, int(d.ShapeCode), wide)
+			t = dLtypeText(b.StringArea, int(d.ShapeCode), wide, x.d.Text)
 		}
 		m.Str(9, &t)
 		texts = append(texts, t)
 	}
 	if m.Reading() {
-		dLtypeBuildArea(b, texts, wide)
+		if !dLtypeBuildArea(b, texts, wide, x.d.Text) && x.importErr == nil {
+			x.importErr = fmt.Errorf("linetype %q: dash texts exceed the DWG string area", b.Name)
+		}
 	}
 }
 
-// dLtypeBuildArea lays the dash texts out in the string area (one after another, 0-terminated)
-// and points the text dashes' ShapeCode at them. R2004 always has the 256-byte area;
-// R2007+ has a 512-byte UTF-16 area only when a dash has text.
-func dLtypeBuildArea(b *dwg.Ltype, texts []string, wide bool) {
-	size := 256
+// dLtypeBuildArea packs the terminated dash texts into 256 narrow or wide code units.
+// A shorter label can share the terminated tail of a longer one.
+func dLtypeBuildArea(b *dwg.Ltype, texts []string, wide bool, text dwg.TextCodec) bool {
+	if wide && len(texts) == 0 {
+		b.StringArea = nil
+		return true
+	}
+	unit := 1
 	if wide {
-		if len(texts) == 0 {
-			b.StringArea = nil
-			return
-		}
-		size = 512
+		unit = 2
 	}
-	area := make([]byte, size)
-	off, k := 0, 0
-	for i := range b.Dashes {
-		d := &b.Dashes[i]
-		if d.ShapeFlag&2 == 0 || k >= len(texts) {
-			continue
-		}
-		d.ShapeCode = int16(off)
+	labels := make([][]byte, len(texts))
+	order := make([]int, len(texts))
+	for i, s := range texts {
+		order[i] = i
 		if wide {
-			for _, r := range texts[k] {
-				if off+2 <= size {
-					area[off], area[off+1] = byte(r), byte(r>>8)
-				}
-				off += 2
+			for _, u := range utf16.Encode([]rune(s)) {
+				labels[i] = binary.LittleEndian.AppendUint16(labels[i], u)
 			}
-			off += 2
+			labels[i] = append(labels[i], 0, 0)
+		} else if s == "" {
+			labels[i] = []byte{0}
 		} else {
-			off += copy(area[off:], texts[k]) + 1
+			labels[i] = text.Encode(s)
 		}
-		k++
 	}
-	b.StringArea = area
+	sort.SliceStable(order, func(i, j int) bool { return len(labels[order[i]]) > len(labels[order[j]]) })
+	offsets := make([]int16, len(labels))
+	b.StringArea = make([]byte, 256*unit)
+	used := 0
+	for _, i := range order {
+		label := labels[i]
+		pos := 0
+		for pos < used && !bytes.HasPrefix(b.StringArea[pos:used], label) {
+			pos += unit
+		}
+		if pos == used {
+			if len(label) > len(b.StringArea)-used {
+				return false
+			}
+			used += copy(b.StringArea[used:], label)
+		}
+		offsets[i] = int16(pos / unit)
+	}
+	k := 0
+	for i := range b.Dashes {
+		if b.Dashes[i].ShapeFlag&2 != 0 {
+			b.Dashes[i].ShapeCode = offsets[k]
+			k++
+		}
+	}
+	return true
 }
 
 // dLtypeText reads the 0-terminated string at offset in the linetype string area
 // (UTF-16 in R2007+, 8-bit before).
-func dLtypeText(area []byte, off int, wide bool) string {
+func dLtypeText(area []byte, off int, wide bool, text dwg.TextCodec) string {
+	if wide {
+		off *= 2
+	}
 	if off < 0 || off >= len(area) {
 		return ""
 	}
@@ -320,17 +350,17 @@ func dLtypeText(area []byte, off int, wide bool) string {
 		for e < len(area) && area[e] != 0 {
 			e++
 		}
-		return string(area[off:e])
+		return text.Decode(area[off:e])
 	}
-	var r []rune
+	var units []uint16
 	for i := off; i+1 < len(area); i += 2 {
-		c := rune(area[i]) | rune(area[i+1])<<8
+		c := binary.LittleEndian.Uint16(area[i:])
 		if c == 0 {
 			break
 		}
-		r = append(r, c)
+		units = append(units, c)
 	}
-	return string(r)
+	return string(utf16.Decode(units))
 }
 
 func dStyle(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Style) {

@@ -285,48 +285,30 @@ func eJulian(m *dxf.Mapper, code int, day, ms *int32) {
 	}
 }
 
-// eCMC binds a CMC color (§2.11) as DXF 62 (+420 for true color). The color method lives in the RGB high byte:
-// 0xC0 ByLayer, 0xC1 ByBlock, 0xC2 true color, 0xC3 ACI, 0xC8 none (DXF 257).
+// A true color immediately follows its ACI group (62/420, 63/421, etc.).
 func eCMC(m *dxf.Mapper, code int, c *dwg.CmColor) {
+	rgbCode := code + 358
 	if !m.Reading() {
-		var aci int16
-		method := uint32(c.RGB) >> 24
-		switch method {
-		case 0xC0:
-			aci = 256
-		case 0xC1:
-			aci = 0
-		case 0xC2:
-			aci = int16(c.Index)
-		case 0xC8: // none
-			aci = 257
-		default:
-			aci = int16(uint32(c.RGB) & 0xFF)
-		}
+		aci := dCmcACI(c)
 		m.Int16(code, &aci)
-		if method == 0xC2 {
-			rgb := c.RGB & 0xFFFFFF
-			m.Int32(420, &rgb)
+		if rgb, ok := c.TrueColor(); ok {
+			m.Int32(rgbCode, &rgb)
 		}
 		return
 	}
 	var aci int16
 	m.Int16(code, &aci)
-	c.Index = 0
-	switch {
-	case m.Peek(420):
+	*c = dCmcFromACI(aci)
+	if rgbCode != 420 && m.Peek(420) { // earlier exports paired every color index with 420
+		rgbCode = 420
+	}
+	if m.Peek(rgbCode) {
 		var rgb int32
-		m.Int32(420, &rgb)
+		m.Int32(rgbCode, &rgb)
 		c.RGB = eRGB(0xC2, uint32(rgb)&0xFFFFFF)
-		c.Index = aci
-	case aci == 256:
-		c.RGB = eRGB(0xC0, 0)
-	case aci == 257:
-		c.RGB = eRGB(0xC8, 0)
-	case aci == 0:
-		c.RGB = eRGB(0xC1, 0)
-	default:
-		c.RGB = eRGB(0xC3, uint32(aci)&0xFF)
+		if aci != dCmcACI(c) {
+			c.Index = aci
+		}
 	}
 }
 

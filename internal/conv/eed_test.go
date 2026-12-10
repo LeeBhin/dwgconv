@@ -2,12 +2,23 @@ package conv
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/LeeBhin/dwgconv/internal/dwg"
 	"github.com/LeeBhin/dwgconv/internal/dxf"
 )
+
+func TestEEDOptionalStringTerminator(t *testing.T) {
+	// The UTF-16 count includes four units: A, an interior NUL, B, the terminator.
+	// A following integer verifies that the terminator was consumed from the stream.
+	got, ok := eedToGroups([]byte{0, 4, 0, 'A', 0, 0, 0, 'B', 0, 0, 0, 70, 13, 0}, true, dwg.TextCodec{})
+	if !ok || len(got) != 2 || got[0] != (dxf.Group{Code: 1000, Value: "A\x00B"}) ||
+		got[1] != (dxf.Group{Code: 1070, Value: "13"}) {
+		t.Fatalf("decoded groups: %#v", got)
+	}
+}
 
 // TestEEDAgainstODA decodes the EED of every object in the samples and compares it with the
 // xdata ODA wrote to its DXF (set DWGCONV_ODA_DXF to the folder with s<N>.dxf files).
@@ -63,7 +74,12 @@ func TestEEDAgainstODA(t *testing.T) {
 				got = append(got, dxf.Group{Code: 1001, Value: app})
 				got = append(got, gs...)
 				if back := groupsToEED(gs, d.Version.R2007, d.Text); string(back) != string(e.Data) {
-					t.Errorf("%s %x: EED re-encode differs\n orig %x\n back %x", n, o.Handle, e.Data, back)
+					// Some DWG writers count a trailing UTF-16 terminator.
+					// Both encodings represent the same DXF string.
+					again, valid := eedToGroups(back, d.Version.R2007, d.Text)
+					if !valid || !slices.Equal(again, gs) {
+						t.Errorf("%s %x: EED values differ after re-encode", n, o.Handle)
+					}
 				}
 			}
 			total++

@@ -100,7 +100,8 @@ func init() {
 	mp.match = func(r *dxf.Record) bool {
 		c, _ := r.Value(91)
 		_, raw := r.Value(161)
-		return raw && (dxf.Group{Value: c}).Int() >= 500
+		typ := int((dxf.Group{Value: c}).Int())
+		return raw && (typ >= 500 || dwg.IsOpaqueFixedType(typ))
 	}
 	// the data bits are in the drawing format named by 71; only restorable into that same version
 	mp.accept = func(x *ctx, r *dxf.Record) bool {

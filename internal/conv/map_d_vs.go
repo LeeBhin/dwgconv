@@ -181,7 +181,7 @@ func dMatColor(m *dxf.Mapper, codes [3]int, c *dwg.MaterialColor) {
 }
 
 // dMatMap binds a map: blend, source, file name, projection, tiling, auto transform, matrix.
-// srcMode: 0 write the source always, 1 only when not 1, 2 never (refraction).
+// srcMode: 0 always writes the source, 1 defaults to one, 2 defaults to zero (refraction).
 func dMatMap(m *dxf.Mapper, codes [7]int, mp *dwg.MaterialMap, srcMode int) {
 	m.FloatDef(codes[0], &mp.Blend, 1)
 	src := int16(mp.Source)
@@ -190,11 +190,8 @@ func dMatMap(m *dxf.Mapper, codes [7]int, mp *dwg.MaterialMap, srcMode int) {
 		m.Int16(codes[1], &src)
 	case srcMode == 1:
 		m.Int16Def(codes[1], &src, 1)
-	case m.Reading():
-		src = 0
-		if m.Has(codes[1]) {
-			m.Int16(codes[1], &src)
-		}
+	default:
+		m.Int16Def(codes[1], &src, 0)
 	}
 	mp.Source = byte(src)
 	m.StrOpt(codes[2], &mp.FileName)
