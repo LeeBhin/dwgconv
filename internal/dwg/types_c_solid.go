@@ -236,17 +236,18 @@ func (b *Acis) handles(c *codec, o *Object) {
 }
 
 // ProxyEntity ACAD_PROXY_ENTITY (§20.4.90). The proxy data bits, string stream bits
-// and object handles are kept verbatim. Unverified: no samples contain proxies.
+// and object handles are kept verbatim.
 type ProxyEntity struct {
 	ClassID      int32 // 91
+	ClassName    string
 	DrawingFmt   int32 // 95, before R2018
 	Version      int32 // 71, R2018+
 	MaintVersion int32 // 97, R2018+
 	OrigDXF      bool  // 70
 	DataBits     []byte
 	NDataBits    int
-	StrBits      []byte `conv:"derived"` // R2007+ string stream bits; not in DXF
-	NStrBits     int    `conv:"derived"`
+	StrBits      []byte // R2007+ string stream bits, DXF 311
+	NStrBits     int    // DXF 162
 	Handles      []Ref
 }
 
@@ -266,6 +267,7 @@ func cRawBits(c *codec, r *bits.Reader, w *bits.Writer, data *[]byte, n *int) {
 
 func (b *ProxyEntity) data(c *codec, o *Object) {
 	c.BL(&b.ClassID)
+	proxyClassName(c, &b.ClassName)
 	if c.R2018 {
 		c.BL(&b.Version)
 		c.BL(&b.MaintVersion)

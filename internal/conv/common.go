@@ -1,6 +1,7 @@
 package conv
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/LeeBhin/dwgconv/internal/dwg"
@@ -88,18 +89,7 @@ func (x *ctx) ownership(m *dxf.Mapper, o *dwg.Object, owner *uint64) {
 // entityCommon binds the common entity groups (after 0/5): ownership, AcDbEntity subclass.
 func (x *ctx) entityCommon(m *dxf.Mapper, o *dwg.Object) {
 	e := o.Ent
-	owner := o.Owner.H
-	if !m.Reading() {
-		switch e.EntMode {
-		case 1:
-			owner = x.ps
-		case 2:
-			owner = x.ms
-		}
-		if b, ok := x.blockOwner[o.Handle]; ok && e.EntMode != 0 {
-			owner = b
-		}
-	}
+	owner := x.entityOwner(o)
 	x.ownership(m, o, &owner)
 	m.Subclass("AcDbEntity")
 	paper := e.EntMode == 1
@@ -172,6 +162,44 @@ func (x *ctx) entityCommon(m *dxf.Mapper, o *dwg.Object) {
 			e.EntMode = 0
 		}
 	}
+	// AC1032 stores a cached representation in AcDbEntity group 160; older
+	// DXFs use 92. A fixed proxy entity has its own graphics field instead.
+	if o.Type != 0x1f2 {
+		if !m.Reading() && e.HasGraphic {
+			m.Writer().Int(160, int64(len(e.Graphic)))
+			m.Writer().Binary(310, e.Graphic)
+		} else if m.Reading() {
+			graphics := dxf.NewReadMapper(m.Record())
+			graphics.Subclass("AcDbEntity")
+			code := 160
+			if !graphics.Has(code) {
+				code = 92
+			}
+			if graphics.Has(code) {
+				n := graphics.Count(code, 0)
+				graphics.Binary(310, &e.Graphic)
+				e.HasGraphic = true
+				if n != len(e.Graphic) {
+					x.importErr = fmt.Errorf("entity %X: expected %d proxy graphics bytes, found %d", o.Handle, n, len(e.Graphic))
+				}
+			}
+		}
+	}
+}
+
+func (x *ctx) entityOwner(o *dwg.Object) uint64 {
+	if o.Ent.EntMode != 0 {
+		if h, ok := x.blockOwner[o.Handle]; ok {
+			return h
+		}
+		switch o.Ent.EntMode {
+		case 1:
+			return x.ps
+		case 2:
+			return x.ms
+		}
+	}
+	return o.Owner.H
 }
 
 func (x *ctx) entityMaterial(m *dxf.Mapper, e *dwg.EntityCommon) {

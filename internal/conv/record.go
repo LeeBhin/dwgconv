@@ -44,6 +44,11 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 		w.Handle(340, shape.ShapeFile.H)
 		w.Str(102, "}")
 	}
+	if proxy, ok := o.Body.(*dwg.ProxyEntity); ok && proxy.ClassName != "" {
+		w.Str(102, nativeProxyEntityGroup)
+		w.Str(1, proxy.ClassName)
+		w.Str(102, "}")
+	}
 	if o.IsEntity {
 		x.entityCommon(m, o)
 	} else {

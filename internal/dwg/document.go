@@ -129,6 +129,11 @@ func Decode(f *container.File) (*Document, error) {
 	d.ByHandle = make(map[uint64]*Object, len(locs))
 	for _, l := range locs {
 		o := d.decodeObject(os_.Data, l.off)
+		if p, ok := o.Body.(*VBAProject); ok {
+			if err := p.loadSection(f.Section("AcDb:VBAProject")); err != nil {
+				return nil, fmt.Errorf("VBA_PROJECT %X: %w", l.h, err)
+			}
+		}
 		if o.Handle == 0 {
 			o.Handle = l.h
 		}

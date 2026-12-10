@@ -25,14 +25,15 @@ func init() {
 	register("BLOCK", 0x04, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Block) {
 		m.Subclass("AcDbBlockBegin")
 		hdr := &dwg.BlockHeader{}
-		if h, ok := x.d.ByHandle[o.Owner.H]; ok {
+		owner := x.entityOwner(o)
+		if h, ok := x.d.ByHandle[owner]; ok {
 			if bh, ok := h.Body.(*dwg.BlockHeader); ok {
 				hdr = bh
 			}
 		}
 		// the record's DXF name (numbered anonymous names come from the block table position, as
 		// ODA writes them); the BLOCK entity's own stored name can carry a stale number ("*D4")
-		name := x.names[o.Owner.H]
+		name := x.names[owner]
 		if name == "" {
 			name = b.Name
 		}
@@ -438,8 +439,8 @@ func b2i(b bool) int {
 
 func bgFields(m *dxf.Mapper, b *dwg.MText) {
 	m.Int32(90, &b.BgFlags)
-	if b.BgFlags&1 != 0 {
-		m.Int16(63, &b.BgColor.Index)
+	if b.BgFlags&(1|0x10) != 0 {
+		eCMC(m, 63, &b.BgColor)
 		m.Float(45, &b.BgScale)
 		m.Int32(441, &b.BgTransp)
 	}

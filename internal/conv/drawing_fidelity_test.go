@@ -12,6 +12,89 @@ import (
 	"github.com/LeeBhin/dwgconv/internal/dxf"
 )
 
+func TestShapeFileDoesNotReplaceTheTextStyleWithTheSameName(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	x := newCtx(d)
+	f := &dxf.File{Sections: []*dxf.Section{{Name: "TABLES", Records: []*dxf.Record{
+		{Type: "TABLE", Groups: []dxf.Group{{Code: 2, Value: "STYLE"}}},
+		{Type: "STYLE", Groups: []dxf.Group{{Code: 5, Value: "A"}, {Code: 2, Value: "Standard"}, {Code: 70, Value: "0"}}},
+		{Type: "STYLE", Groups: []dxf.Group{{Code: 5, Value: "B"}, {Code: 2, Value: "STANDARD"}, {Code: 70, Value: "1"}}},
+	}}}}
+	x.registerNames(f)
+	if x.byName["STYLE"]["STANDARD"] != 10 {
+		t.Fatal("shape-file style displaced the text style on import")
+	}
+	text := &dwg.Object{Type: 0x35, Handle: 10, Body: &dwg.Style{TableEntry: dwg.TableEntry{Name: "Standard"}}}
+	shape := &dwg.Object{Type: 0x35, Handle: 11, Body: &dwg.Style{TableEntry: dwg.TableEntry{Name: "STANDARD"}, IsShapeFile: true, FontName: "symbols.shx"}}
+	d.Add(text)
+	d.Add(shape)
+	x = newCtx(d)
+	if x.byName["STYLE"]["STANDARD"] != 10 {
+		t.Fatal("shape-file style displaced the text style on export")
+	}
+	var out bytes.Buffer
+	w := dxf.NewWriter(&out)
+	x.exportRecord(w, shape)
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	g := parseGroups(out.String())
+	record := &dxf.Record{Type: "STYLE", Groups: g[1:]}
+	if name, _ := record.Value(2); name != "" {
+		t.Fatalf("shape file exported as text style %q", name)
+	}
+	back := x.importRecord(record, false).Body.(*dwg.Style)
+	if back.Name != "STANDARD" || back.FontName != "symbols.shx" || !back.IsShapeFile {
+		t.Fatalf("shape file changed: %+v", back)
+	}
+}
+
+func TestCachedGraphicsStayInTheirEntitySubclass(t *testing.T) {
+	x := newCtx(dwg.NewDocument("AC1032", 30))
+	graphic := bytes.Repeat([]byte{2, 4, 6}, 110)
+	o := &dwg.Object{Type: 0x13, Handle: 0x72, IsEntity: true, Ent: &dwg.EntityCommon{HasGraphic: true, Graphic: graphic}, Body: &dwg.Line{}}
+	var out bytes.Buffer
+	w := dxf.NewWriter(&out)
+	x.exportRecord(w, o)
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	g := parseGroups(out.String())
+	r := &dxf.Record{Type: "LINE", Groups: g[1:]}
+	b := x.importRecord(r, true)
+	if b == nil || x.importErr != nil || !b.Ent.HasGraphic || !bytes.Equal(b.Ent.Graphic, graphic) {
+		t.Fatal("cached entity graphics changed")
+	}
+}
+
+func TestEditableHatchAndTextMaskSettings(t *testing.T) {
+	x := newCtx(dwg.NewDocument("AC1032", 30))
+	h := &dwg.Hatch{Name: "SOLID", SolidFill: true, Associative: true, GradName: "LINEAR",
+		GradColors: []dwg.HatchGradColor{{Value: 0, RGB: eRGB(0xc2, 0x00ff00)}, {Value: 1, RGB: eRGB(0xc2, 0xff0000)}}}
+	tm := &dwg.MText{BgFlags: 0x10, BgColor: dCmcFromACI(256), BgScale: 1.25}
+	for _, o := range []*dwg.Object{{Type: 0x4e, Body: h}, {Type: 0x2c, Body: tm}} {
+		o.IsEntity, o.Handle, o.Ent = true, 0xb, &dwg.EntityCommon{}
+		var out bytes.Buffer
+		w := dxf.NewWriter(&out)
+		x.exportRecord(w, o)
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		g := parseGroups(out.String())
+		r := x.importRecord(&dxf.Record{Type: g[0].Value, Groups: g[1:]}, true)
+		switch b := r.Body.(type) {
+		case *dwg.Hatch:
+			if b.IsGradient != 0 || !b.Associative || b.GradName != h.GradName || !slices.Equal(b.GradColors, h.GradColors) {
+				t.Fatal("inactive gradient settings or associativity changed")
+			}
+		case *dwg.MText:
+			if b.BgFlags != tm.BgFlags || b.BgColor.RGB != tm.BgColor.RGB || b.BgScale != tm.BgScale {
+				t.Fatal("text frame color or margin changed")
+			}
+		}
+	}
+}
+
 func TestUnjustifiedAttributeKeepsItsStoredAlignmentPoint(t *testing.T) {
 	d := dwg.NewDocument("AC1032", 30)
 	x := &ctx{d: d}

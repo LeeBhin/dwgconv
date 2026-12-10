@@ -363,17 +363,30 @@ func dLtypeText(area []byte, off int, wide bool, text dwg.TextCodec) string {
 }
 
 func dStyle(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Style) {
+	const shapeStyle = "{DWGCONV_SHAPE_STYLE"
 	var f int16
+	entry := b.TableEntry
 	if b.IsShapeFile {
 		f |= 1
+		if !m.Reading() && entry.Name != "" {
+			w := m.Writer()
+			w.Str(102, shapeStyle)
+			w.Str(1, entry.Name)
+			w.Str(102, "}")
+			entry.Name = ""
+		}
 	}
 	if b.Vertical {
 		f |= 4
 	}
-	f = dRecord(m, &b.TableEntry, "AcDbTextStyleTableRecord", f)
+	f = dRecord(m, &entry, "AcDbTextStyleTableRecord", f)
 	if m.Reading() {
+		b.TableEntry = entry
 		b.IsShapeFile = f&1 != 0
 		b.Vertical = f&4 != 0
+		if b.IsShapeFile && b.Name == "" {
+			b.Name = groupString(m.Record().Groups, shapeStyle)
+		}
 	}
 	m.Float(40, &b.FixedHeight)
 	m.Float(41, &b.WidthFactor)

@@ -1,6 +1,7 @@
 package conv
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"os"
@@ -373,6 +374,13 @@ func (x *ctx) registerNames(f *dxf.File) {
 					h = r.Handle(105)
 				}
 				if name, ok := r.Value(2); ok && h != 0 {
+					if table == "STYLE" {
+						flags, _ := r.Value(70)
+						if (dxf.Group{Value: flags}).Int()&1 != 0 {
+							x.names[h] = name
+							continue
+						}
+					}
 					x.addName(table, name, h)
 				}
 			}
@@ -532,6 +540,19 @@ func (x *ctx) encodeFile(lastSavedBy string, preview *dwg.Preview) ([]byte, erro
 	}
 	list := []sec{
 		{"", 0x7400, 2, nil},
+	}
+	var project []byte
+	for _, o := range d.Objects {
+		if p, ok := o.Body.(*dwg.VBAProject); ok {
+			data := p.SectionBytes()
+			if project != nil && !bytes.Equal(project, data) {
+				return nil, fmt.Errorf("VBA_PROJECT %X: drawing contains different projects for a single section", o.Handle)
+			}
+			project = data
+		}
+	}
+	if project != nil {
+		list = append(list, sec{"AcDb:VBAProject", int32(max(0x400, (len(project)+0x7f)&^0x7f)), 1, project})
 	}
 	if v.R2013 {
 		// solids keep their SAB in the AcDs data store from R2013 on

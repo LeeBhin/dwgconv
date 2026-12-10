@@ -72,6 +72,10 @@ func TestCMappingsRoundTrip(t *testing.T) {
 			}
 			if p, ok := o.Body.(*dwg.ProxyEntity); ok {
 				o.Ent.HasGraphic, o.Ent.Graphic = true, []byte{1, 2, 3}
+				p.ClassName = "cn:SampleEntity"
+				if v.R2007 {
+					p.NStrBits, p.StrBits = 11, []byte{0x81, 0x20}
+				}
 				if v.R2018 {
 					p.Version, p.MaintVersion = 32, 2
 				}
@@ -87,6 +91,12 @@ func TestCMappingsRoundTrip(t *testing.T) {
 			got := x.importRecord(r, true)
 			if got == nil {
 				t.Fatalf("%T: import failed", o.Body)
+			}
+			if p, ok := o.Body.(*dwg.ProxyEntity); ok {
+				b := got.Body.(*dwg.ProxyEntity)
+				if b.ClassName != p.ClassName || b.NStrBits != p.NStrBits || !bytes.Equal(b.StrBits, p.StrBits) {
+					t.Fatal("proxy entity class name or strings changed")
+				}
 			}
 			if diff := newCtx(d).objectDiff(o, got, false); diff != "" {
 				t.Errorf("%+v %T: %s", v, o.Body, diff)

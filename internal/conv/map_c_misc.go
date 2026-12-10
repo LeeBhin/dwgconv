@@ -154,10 +154,24 @@ var cProxyRefGroup = map[byte]int{4: 330, 5: 340, 2: 350, 3: 360}
 
 // cProxyEntity binds AcDbProxyEntity. Proxy graphics come from the common entity data.
 func cProxyEntity(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.ProxyEntity) {
+	if m.Reading() {
+		b.ClassName = groupString(m.Record().Groups, nativeProxyEntityGroup)
+	}
 	m.Subclass("AcDbProxyEntity")
 	id := int32(498)
 	m.Int32(90, &id)
 	m.Int32(91, &b.ClassID)
+	if (!m.Reading() && b.NStrBits > 0) || (m.Reading() && m.Has(162)) {
+		n := int32(b.NStrBits)
+		m.Int32(162, &n)
+		m.Binary(311, &b.StrBits)
+		if m.Reading() {
+			if n < 0 || (int64(n)+7)/8 != int64(len(b.StrBits)) {
+				x.importErr = fmt.Errorf("proxy entity %X: invalid string stream length %d", o.Handle, n)
+			}
+			b.NStrBits = int(n)
+		}
+	}
 	g := o.Ent.Graphic
 	gn := int32(len(g))
 	m.Int32(92, &gn)

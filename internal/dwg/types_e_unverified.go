@@ -353,13 +353,7 @@ type ProxyObject struct {
 
 func (b *ProxyObject) data(c *codec, o *Object) {
 	c.BL(&b.ClassID)
-	if c.w {
-		if b.ClassName != "" {
-			c.TV(&b.ClassName)
-		}
-	} else if hasProxyClassName(c) {
-		c.TV(&b.ClassName)
-	}
+	proxyClassName(c, &b.ClassName)
 	if c.R2018 {
 		c.BL(&b.Version)
 		c.BL(&b.MaintVersion)
@@ -370,6 +364,12 @@ func (b *ProxyObject) data(c *codec, o *Object) {
 	eRestBits(c, &b.Data, &b.DataBits)
 	if c.R2007 {
 		eRestStrBits(c, &b.Strings, &b.StringBits)
+	}
+}
+
+func proxyClassName(c *codec, name *string) {
+	if (c.w && *name != "") || (!c.w && hasProxyClassName(c)) {
+		c.TV(name)
 	}
 }
 

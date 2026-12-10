@@ -43,6 +43,12 @@ type ctx struct {
 func newCtx(d *dwg.Document) *ctx {
 	x := &ctx{d: d, names: map[uint64]string{}, byName: map[string]map[string]uint64{}}
 	for _, o := range d.Objects {
+		if style, ok := o.Body.(*dwg.Style); ok && style.IsShapeFile {
+			// Shape files use STYLE handles too, but their stored name is not a
+			// text style. Some producers store "STANDARD" in both records.
+			x.names[o.Handle] = style.Name
+			continue
+		}
 		if material, ok := o.Body.(*dwg.Material); ok {
 			x.addName("MATERIAL", material.Name, o.Handle)
 			continue
