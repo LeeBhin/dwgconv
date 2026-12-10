@@ -9,6 +9,7 @@ import (
 )
 
 const nullTextStyleGroup = "{DWGCONV_NULL_TEXT_STYLE"
+const duplicateLayerGroup = "{DWGCONV_LAYER_NAME"
 
 func entityTextStyle(body dwg.Body) *dwg.Ref {
 	switch b := body.(type) {
@@ -44,6 +45,17 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 		mp.preHandle(m, x, o)
 	}
 	w.Handle(mp.handleCode, o.Handle)
+	if layer, ok := o.Body.(*dwg.Layer); ok {
+		if alias, found := x.names[o.Handle]; found && alias != layer.Name {
+			w.Str(102, duplicateLayerGroup)
+			w.Str(300, alias)
+			w.Str(301, layer.Name)
+			w.Str(102, "}")
+		}
+	}
+	if layout, ok := o.Body.(*dwg.Layout); ok {
+		x.exportLayoutViewports(w, layout)
+	}
 	if b, ok := o.Body.(*dwg.Acis); ok && x.d.Version.R2013 && b.Version == 2 {
 		x.exportModelerDisplay(w, o, b)
 	}

@@ -12,6 +12,108 @@ import (
 	"github.com/LeeBhin/dwgconv/internal/dxf"
 )
 
+func TestDuplicateLayerNamesKeepEntityReferences(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	control := &dwg.TableControl{Entries: []dwg.Ref{{H: 12}, {H: 10}, {H: 11}}}
+	d.Add(&dwg.Object{Type: 0x32, Handle: 1, Body: control})
+	for i, name := range []string{"0", "DWGCONV_LAYER_A", "0"} {
+		d.Add(&dwg.Object{Type: 0x33, Handle: uint64(10 + i), Body: &dwg.Layer{TableEntry: dwg.TableEntry{Name: name}}})
+	}
+	x := newCtx(d)
+	alias := x.names[10]
+	if alias == "0" || alias == "DWGCONV_LAYER_A" || x.names[12] != "0" {
+		t.Fatalf("layer table names %v", x.names)
+	}
+	toRecord := func(o *dwg.Object) *dxf.Record {
+		var data bytes.Buffer
+		w := dxf.NewWriter(&data)
+		x.exportRecord(w, o)
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		g := parseGroups(data.String())
+		return &dxf.Record{Type: g[0].Value, Groups: g[1:]}
+	}
+	layers := []*dxf.Record{{Type: "TABLE", Groups: []dxf.Group{{Code: 2, Value: "LAYER"}}}}
+	for _, r := range control.Entries {
+		layers = append(layers, toRecord(d.ByHandle[r.H]))
+	}
+	y := newCtx(dwg.NewDocument("AC1032", 30))
+	y.registerNames(&dxf.File{Sections: []*dxf.Section{{Name: "TABLES", Records: layers}}})
+	for _, h := range []uint64{10, 12} {
+		line := &dwg.Object{Type: 0x13, Handle: h + 20, IsEntity: true, Ent: &dwg.EntityCommon{Layer: dwg.Ref{Code: 5, H: h}}, Body: &dwg.Line{}}
+		rec := toRecord(line)
+		if n, _ := rec.Value(8); n != x.names[h] || y.importRecord(rec, true).Ent.Layer.H != h {
+			t.Fatalf("reference to layer %X changed", h)
+		}
+	}
+	dup := layers[2]
+	if v := y.importRecord(dup, false).Body.(*dwg.Layer).Name; v != "0" {
+		t.Fatalf("native layer name %q", v)
+	}
+	for i := range dup.Groups {
+		if dup.Groups[i].Code == 2 {
+			dup.Groups[i].Value = "Edited"
+		}
+	}
+	if v := y.importRecord(dup, false).Body.(*dwg.Layer).Name; v != "Edited" {
+		t.Fatalf("ignored edited layer name %q", v)
+	}
+}
+
+func TestLayoutViewportListTracksBlockEdits(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	header := &dwg.BlockHeader{Entities: []dwg.Ref{{H: 20}, {H: 21}, {H: 22}}}
+	d.Add(&dwg.Object{Handle: 10, Type: 0x31, Body: header})
+	d.Add(&dwg.Object{Handle: 20, Type: 0x22})
+	d.Add(&dwg.Object{Handle: 21, Type: 0x13})
+	d.Add(&dwg.Object{Handle: 22, Type: 0x22})
+	x := newCtx(d)
+	ports := []dwg.Ref{{Code: 4, H: 20}, {Code: 4, H: 22}}
+	for _, expected := range [][]dwg.Ref{ports, {ports[1], ports[0]}, nil} {
+		layout := &dwg.Layout{BlockRecord: dwg.Ref{Code: 4, H: 10}, Viewports: expected}
+		o := &dwg.Object{Type: 0x52, Handle: 15, Body: layout}
+		var data bytes.Buffer
+		w := dxf.NewWriter(&data)
+		x.exportRecord(w, o)
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(data.String(), layoutViewportsGroup) == slices.Equal(expected, ports) {
+			t.Fatal("unexpected viewport metadata")
+		}
+		g := parseGroups(data.String())
+		r := &dxf.Record{Type: "LAYOUT", Groups: g[1:]}
+		if got := x.importRecord(r, false).Body.(*dwg.Layout).Viewports; !slices.Equal(got, expected) {
+			t.Fatalf("viewport list %v, want %v", got, expected)
+		}
+		entities := header.Entities
+		header.Entities = entities[:1]
+		got := x.importRecord(r, false).Body.(*dwg.Layout).Viewports
+		header.Entities = entities
+		if !slices.Equal(got, ports[:1]) {
+			t.Fatalf("stale viewport metadata superseded an edit: %v", got)
+		}
+	}
+}
+
+func TestExtensionDictionaryCannotPointToDrawingEntity(t *testing.T) {
+	d := dwg.NewDocument("AC1027", 30)
+	d.Add(&dwg.Object{Handle: 7, Type: 0x13, IsEntity: true, Body: &dwg.Line{}, Ent: &dwg.EntityCommon{}})
+	x := newCtx(d)
+	o := &dwg.Object{Type: 0x31, Handle: 20, XDic: dwg.Ref{Code: 3, H: 7}, Body: &dwg.BlockHeader{}}
+	var data bytes.Buffer
+	w := dxf.NewWriter(&data)
+	x.exportRecord(w, o)
+	x.exportRecord(w, d.ByHandle[7])
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(data.String(), "ACAD_XDICTIONARY") || !strings.Contains(data.String(), "LINE") {
+		t.Fatal("invalid dictionary pointer or missing target line")
+	}
+}
+
 func TestShapeFileDoesNotReplaceTheTextStyleWithTheSameName(t *testing.T) {
 	d := dwg.NewDocument("AC1032", 30)
 	x := newCtx(d)

@@ -181,7 +181,25 @@ func dLayer(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Layer) {
 	if !m.Reading() {
 		f70 = b.Flags&1 | (b.Flags&4)>>1 | (b.Flags&8)>>1
 	}
-	f70 = dRecord(m, &b.TableEntry, "AcDbLayerTableRecord", f70)
+	entry := b.TableEntry
+	if !m.Reading() {
+		if alias, ok := x.names[o.Handle]; ok {
+			entry.Name = alias
+		}
+	}
+	f70 = dRecord(m, &entry, "AcDbLayerTableRecord", f70)
+	if m.Reading() {
+		b.TableEntry = entry
+		fields := m.Record().Groups
+		for i, g := range fields {
+			if g == (dxf.Group{Code: 102, Value: duplicateLayerGroup}) && i+3 < len(fields) &&
+				fields[i+1] == (dxf.Group{Code: 300, Value: entry.Name}) && fields[i+2].Code == 301 &&
+				fields[i+3] == (dxf.Group{Code: 102, Value: "}"}) {
+				b.Name = fields[i+2].Value
+				break
+			}
+		}
+	}
 	off := b.Flags&2 != 0
 	dColor(m, &b.Color, 62, off)
 	if m.Reading() {

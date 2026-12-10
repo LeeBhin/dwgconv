@@ -1,6 +1,7 @@
 package conv
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/LeeBhin/dwgconv/internal/dwg"
@@ -28,10 +29,74 @@ func init() {
 		x.HandleRefOpt(m, 331, &b.LastViewport, 4)
 		x.HandleRefOpt(m, 345, &b.NamedUCS, 5)
 		x.HandleRefOpt(m, 346, &b.BaseUCS, 5)
+		if m.Reading() {
+			b.Viewports = x.layoutViewports(b)
+			restoreLayoutViewportOrder(m.Record(), b)
+		}
 	})
 	register("PLOTSETTINGS", 0, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.PlotSettingsObj) {
 		ePlotSettings(m, x, &b.PlotSettings)
 	})
+}
+
+const layoutViewportsGroup = "{DWGCONV_LAYOUT_VIEWPORTS"
+
+func (x *ctx) layoutViewports(layout *dwg.Layout) []dwg.Ref {
+	block := x.d.ByHandle[layout.BlockRecord.H]
+	if block == nil {
+		return nil
+	}
+	header, ok := block.Body.(*dwg.BlockHeader)
+	if !ok {
+		return nil
+	}
+	var ports []dwg.Ref
+	for _, r := range header.Entities {
+		if view := x.d.ByHandle[r.H]; view != nil && view.Type == 0x22 {
+			ports = append(ports, dwg.Ref{Code: 4, H: r.H})
+		}
+	}
+	return ports
+}
+
+// Standard DXF lists viewports in the layout block. Occasionally DWG stores
+// a different selection or order. Keep that override only while the block
+// still contains the same viewports after DXF editing.
+func (x *ctx) exportLayoutViewports(w *dxf.Writer, layout *dwg.Layout) {
+	derived := x.layoutViewports(layout)
+	if slices.Equal(derived, layout.Viewports) {
+		return
+	}
+	w.Str(102, layoutViewportsGroup)
+	for _, r := range derived {
+		w.Handle(332, r.H)
+	}
+	for _, r := range layout.Viewports {
+		w.Handle(331, r.H)
+	}
+	w.Str(102, "}")
+}
+
+func restoreLayoutViewportOrder(record *dxf.Record, layout *dwg.Layout) {
+	i := slices.Index(record.Groups, dxf.Group{Code: 102, Value: layoutViewportsGroup})
+	if i < 0 {
+		return
+	}
+	groups := record.Groups[i+1:]
+	for _, r := range layout.Viewports {
+		if len(groups) == 0 || groups[0].Code != 332 || groups[0].Handle() != r.H {
+			return
+		}
+		groups = groups[1:]
+	}
+	var stored []dwg.Ref
+	for len(groups) > 0 && groups[0].Code == 331 {
+		stored = append(stored, dwg.Ref{Code: 4, H: groups[0].Handle()})
+		groups = groups[1:]
+	}
+	if len(groups) > 0 && groups[0] == (dxf.Group{Code: 102, Value: "}"}) {
+		layout.Viewports = stored
+	}
 }
 
 // ePlotSettings binds the AcDbPlotSettings part (§20.4.84). The plot view (a VIEW handle in DWG) is written by name.

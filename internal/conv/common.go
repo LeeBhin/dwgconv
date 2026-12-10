@@ -394,5 +394,11 @@ func dropACADBlocks(gs []dxf.Group) []dxf.Group {
 // xdicOmitted reports whether an object's extension dictionary is left out of the DXF
 // (ODA's omission rules, see eODAOmits).
 func (x *ctx) xdicOmitted(o *dwg.Object) bool {
-	return !o.XDicMiss && o.XDic.H != 0 && eODAOmits(x, o.XDic.H)
+	if o.XDicMiss || o.XDic.H == 0 {
+		return false
+	}
+	// An entity cannot be an extension dictionary. Keep the entity itself
+	// when a damaged drawing points at its handle from this field.
+	target := x.d.ByHandle[o.XDic.H]
+	return (target != nil && target.IsEntity) || eODAOmits(x, o.XDic.H)
 }

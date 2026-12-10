@@ -76,6 +76,7 @@ func newCtx(d *dwg.Document) *ctx {
 		}
 	}
 	x.numberBlockNames()
+	x.disambiguateLayerNames()
 	if x.ps != 0 {
 		x.byName["BLOCK_RECORD"]["*PAPER_SPACE"] = x.ps // several records share the name; the active one wins
 	}
@@ -114,6 +115,41 @@ func (x *ctx) addName(table, name string, h uint64) {
 
 // nameKey is the lookup key of a table record name: case-insensitive, \U+XXXX escapes resolved.
 func nameKey(name string) string { return strings.ToUpper(dxf.UnescapeU(name)) }
+
+// DWG entities refer to layer handles. DXF entities refer to names. Keep the
+// first entry in layer-table order under its real name (especially layer 0)
+// and give later duplicates distinct names throughout the DXF.
+func (x *ctx) disambiguateLayerNames() {
+	for _, o := range x.d.Objects {
+		if o.Type != 0x32 {
+			continue
+		}
+		first := make(map[string]uint64)
+		for _, r := range controlEntries(o) {
+			record := x.d.ByHandle[r.H]
+			if record == nil {
+				continue
+			}
+			layer, ok := record.Body.(*dwg.Layer)
+			if !ok || x.names[r.H] != layer.Name {
+				continue
+			}
+			name := layer.Name
+			key := nameKey(name)
+			if h := first[key]; h == 0 || h == r.H {
+				first[key] = r.H
+				x.byName["LAYER"][key] = r.H
+				continue
+			}
+			prefix := name[:strings.LastIndexByte(name, '|')+1]
+			alias := fmt.Sprintf("%sDWGCONV_LAYER_%X", prefix, r.H)
+			for x.byName["LAYER"][nameKey(alias)] != 0 {
+				alias += "_"
+			}
+			x.addName("LAYER", alias, r.H)
+		}
+	}
+}
 
 // entryName reads the exported Name field of a table record body.
 func entryName(o *dwg.Object) (string, bool) {
