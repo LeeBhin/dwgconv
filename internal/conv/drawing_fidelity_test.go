@@ -421,6 +421,50 @@ func TestAcDsPropertyOrder(t *testing.T) {
 	}
 }
 
+func TestModelerDisplayRoundTripAndDXFEdits(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	d.File = &container.File{Version: "AC1032"}
+	geometry := []byte("test SAB")
+	x := &ctx{d: d, outVersion: "AC1032", asm: map[uint64][]byte{42: geometry}}
+	a := &dwg.Acis{Version: 2, Data: dwg.AcisData{File: geometry}, HasRevision: true,
+		GUID: [16]byte{0x41, 0x22, 0x33, 0x44, 0xff, 0, 0, 1, 8},
+		AcisDisplay: dwg.AcisDisplay{Wireframe: true, PointPresent: true, Point: [3]float64{12.5, 9, 0},
+			NumIsolines: 4, IsolinesPresent: true, Empty2: true,
+			Materials: []dwg.ModelerReference{{Low: 2, Handle: dwg.Ref{Code: 5, H: 13}}}}}
+	obj := &dwg.Object{Handle: 42, Type: 0x25, IsEntity: true, XDicMiss: true,
+		Ent: &dwg.EntityCommon{EntMode: 2, LtypeScale: 1}, Body: a}
+	var out bytes.Buffer
+	w := dxf.NewWriter(&out)
+	x.exportRecord(w, obj)
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	groups := parseGroups(out.String())
+	r := &dxf.Record{Type: "REGION", Groups: groups[1:]}
+	read := func() *dwg.Acis { return x.importRecord(r, true).Body.(*dwg.Acis) }
+	got := read()
+	if !got.HasRevision || got.GUID != a.GUID || got.Point != a.Point || !got.Wireframe ||
+		!slices.Equal(got.Materials, a.Materials) || !bytes.Equal(got.Data.File, geometry) {
+		t.Fatalf("modeler data changed: %+v", got)
+	}
+	// Editing standard fields must take precedence over the extra display data.
+	for i, g := range r.Groups {
+		if g.Code == 2 && g.Value == formatGUID(a.GUID) {
+			r.Groups[i].Value = "{00000001-0002-0003-0405-060708090a0b}"
+		}
+		if g.Code == 290 {
+			r.Groups[i].Value = "0"
+		}
+	}
+	if got = read(); got.GUID == a.GUID || got.HasRevision || got.Point != a.Point {
+		t.Fatal("the display cache replaced edited DXF revision fields")
+	}
+	x.asm[42] = []byte("edited SAB")
+	if got = read(); got.Wireframe || len(got.Materials) != 0 || !bytes.Equal(got.Data.File, x.asm[42]) {
+		t.Fatal("stale wireframe or materials after an edit to the solid")
+	}
+}
+
 func TestNativeControlCarrier(t *testing.T) {
 	d := dwg.NewDocument("AC1032", 30)
 	d.File = &container.File{Version: "AC1032"}

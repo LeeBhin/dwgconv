@@ -83,15 +83,19 @@ func TestCTypesRoundTrip(t *testing.T) {
 		cRoundTrip(t, ver, 0x1F3, img, func() Body { return &Image{} })
 
 		ac := &Acis{Version: 1, Data: AcisData{Blocks: [][]byte{[]byte("abc"), []byte("def")}},
-			Wireframe: true, PointPresent: true, Point: [3]float64{1, 1, 1}, NumIsolines: 4, IsolinesPresent: true,
-			Wires:       []AcisWire{{Type: 1, Color: 256, Points: [][3]float64{{0, 0, 0}, {1, 1, 1}}, HasTransform: true, Scale: 1}},
-			Silhouettes: []AcisSilhouette{{VPID: 3}, {VPID: 4, HasWires: true, Wires: []AcisWire{{Type: 1}}}},
-			Empty2:      true}
+			AcisDisplay: AcisDisplay{Wireframe: true, PointPresent: true, Point: [3]float64{1, 1, 1}, NumIsolines: 4, IsolinesPresent: true,
+				Wires:       []AcisWire{{Type: 1, Color: 256, Points: [][3]float64{{0, 0, 0}, {1, 1, 1}}, HasTransform: true, Scale: 1}},
+				Silhouettes: []AcisSilhouette{{VPID: 3}, {VPID: 4, HasWires: true, Wires: []AcisWire{{Type: 1}}}},
+				Empty2:      true}}
 		if v.R2007 {
 			ac.HistoryID = Ref{5, 0x40}
 		}
-		if v.R2013 { // R2013+: only the revision GUID is in the object, the SAB is in the AcDs section
-			ac = &Acis{Unknown: true, Flags2013: 0x4A, GUID: [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, Tail2013: 2}
+		if v.R2013 {
+			ac.Version, ac.Data = 0, AcisData{}
+			ac.HasHistory, ac.HasRevision = true, true
+			ac.GUID = [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+			ac.Materials = []ModelerReference{{Low: 2, High: 5, Handle: Ref{5, 29}}}
+			ac.VisualStyles = []ModelerReference{{Low: 3, High: 9, Handle: Ref{5, 27}}}
 		}
 		cRoundTrip(t, ver, 0x26, ac, func() Body { return &Acis{} })
 

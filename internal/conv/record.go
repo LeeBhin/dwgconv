@@ -44,6 +44,9 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 		mp.preHandle(m, x, o)
 	}
 	w.Handle(mp.handleCode, o.Handle)
+	if b, ok := o.Body.(*dwg.Acis); ok && x.d.Version.R2013 && b.Version == 2 {
+		x.exportModelerDisplay(w, o, b)
+	}
 	if !o.IsEntity && x.hdr != nil && x.d.File != nil && o.Handle == x.hdr.Vars.DictNamedObjects.H {
 		x.exportFileDependencies(w)
 	}

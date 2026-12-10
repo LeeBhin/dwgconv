@@ -49,7 +49,7 @@ func TestCMappingsRoundTrip(t *testing.T) {
 				DisplayProps: 7, Brightness: 50, Contrast: 50, ClipBndType: 2, ClipVerts: [][2]float64{{0, 0}, {1, 0}, {1, 1}},
 				ImageDef: dwg.Ref{Code: 5, H: 0x30}, ImageDefReactor: dwg.Ref{Code: 3, H: 0x31}}},
 			{Body: &dwg.Wipeout{Image: dwg.Image{ClipBndType: 1, ClipVerts: [][2]float64{{0, 0}, {1, 1}}}}},
-			{Type: 0x26, Body: &dwg.Acis{Version: 1, Wireframe: true, IsolinesPresent: true, NumIsolines: 4, Empty2: true, Data: dwg.AcisData{Blocks: [][]byte{cEncodeSAT("400 0 1 0\nbody $-1 $1 $-1 $-1 #\n")}}}},
+			{Type: 0x26, Body: &dwg.Acis{Version: 1, AcisDisplay: dwg.AcisDisplay{Wireframe: true, IsolinesPresent: true, NumIsolines: 4, Empty2: true}, Data: dwg.AcisData{Blocks: [][]byte{cEncodeSAT("400 0 1 0\nbody $-1 $1 $-1 $-1 #\n")}}}},
 			{Type: 0x1F2, Body: &dwg.ProxyEntity{ClassID: 499, DataBits: []byte{0xAB, 0xC0}, NDataBits: 10,
 				Handles: []dwg.Ref{{Code: 5, H: 0x50}, {Code: 4, H: 0x51}}}},
 			{Body: &dwg.MLeader{Version: 2, Ctx: dwg.MLeaderContext{

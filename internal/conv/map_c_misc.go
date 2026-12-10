@@ -34,8 +34,7 @@ func cAcis(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Acis) {
 	m.Subclass("AcDbModelerGeometry")
 	if !m.Reading() && !b.Empty && b.Version == 2 && len(b.Data.File) > 0 {
 		w := m.Writer()
-		has := b.GUID != [16]byte{}
-		w.Int(290, map[bool]int64{false: 0, true: 1}[has])
+		w.Bool(290, b.HasRevision)
 		w.Str(2, formatGUID(b.GUID))
 		x.acdsOut = append(x.acdsOut, dwg.AcDsRecord{Handle: o.Handle, Data: b.Data.File, Schema: dwg.AcDsASM})
 	} else if !m.Reading() {
@@ -81,19 +80,22 @@ func cAcis(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Acis) {
 			b.Empty, b.Version, b.Empty2 = false, 2, true
 			b.Data = dwg.AcisData{File: data}
 			if x.d.Version.R2013 {
-				// R2013+ object: revision GUID from the DXF (a new one when absent) and the two values
-				// ODA writes around it; the SAB itself goes to the AcDs section (see encodeFile)
+				explicit := m.Has(290)
+				m.Bool(290, &b.HasRevision)
 				var gs string
 				m.Str(2, &gs)
-				if g, ok := parseGUID(gs); ok && g != [16]byte{} {
+				if g, ok := parseGUID(gs); ok {
 					b.GUID = g
-				} else {
+					if !explicit {
+						b.HasRevision = g != [16]byte{}
+					}
+				} else if !explicit || b.HasRevision {
 					b.GUID = newGUID()
+					b.HasRevision = true
 				}
-				b.Unknown, b.Flags2013, b.Tail2013 = true, 0x40|b.GUID[0]&0x0F, 2
 			}
 		}
-		if !b.Empty {
+		if !b.Empty && (!x.d.Version.R2013 || b.Version == 1) {
 			// AutoCAD always writes the wireframe block (no point, $ISOLINES, empty wire/silhouette
 			// lists); with "wireframe present" or "isolines present" false AutoCAD discards the
 			// object (eDwgObjectImproperlyRead) and ODA warns.
@@ -106,7 +108,13 @@ func cAcis(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Acis) {
 	}
 	if o.Type == 0x26 && x.d.Version.R2007 {
 		m.Subclass("AcDb3dSolid")
+		if m.Reading() && x.d.Version.R2013 {
+			b.HasHistory = m.Has(350)
+		}
 		x.HandleRef(m, 350, &b.HistoryID, 4)
+	}
+	if m.Reading() && x.d.Version.R2013 && b.Version == 2 {
+		x.restoreModelerDisplay(m.Record(), o, b)
 	}
 }
 
