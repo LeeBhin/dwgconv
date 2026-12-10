@@ -36,6 +36,7 @@ func ToDXF(d *dwg.Document, out io.Writer) error {
 	if r := hdr.Vars.BlockRecordPaperSpace.H; r != 0 {
 		x.ps = r
 	}
+	x.prepareDXFObjects()
 
 	w := dxf.NewWriter(out)
 	w.UnescapeU = !d.Version.R2007
@@ -45,6 +46,9 @@ func ToDXF(d *dwg.Document, out io.Writer) error {
 	x.exportBlocks(w)
 	x.exportEntities(w)
 	x.exportObjects(w)
+	if err := exportPreview(w, d); err != nil {
+		return err
+	}
 	x.exportAcds(w)
 	w.Str(0, "EOF")
 	return w.Flush()

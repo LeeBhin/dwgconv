@@ -28,7 +28,8 @@ type Header struct {
 	Vars HeaderVars
 	// Trailer is the 4 unknown BS of §9 ("R14+, type 5/6 only"). They are the last fields of the
 	// handle stream (R2007+) or of the single stream (R2004), not of the data stream.
-	Trailer [4]int16
+	Trailer   [4]int16
+	noTrailer bool
 	// HasSizeHi is the extra RL after the size (R2010/R2013 with maintenance > 3, always for R2018).
 	HasSizeHi bool
 	// pad holds the original trailing padding bits; reused so an unchanged header re-encodes identically.
@@ -142,6 +143,14 @@ func (h *Header) Encode(v Version, text TextCodec) []byte {
 }
 
 func (h *Header) codeTrailer(c *codec) {
+	// Some producers end the handle stream immediately after the last
+	// header variable. A partially present trailer is still an error.
+	if !c.w && c.R2007 && c.hdl.Remaining() == 0 {
+		h.noTrailer = true
+	}
+	if h.noTrailer {
+		return
+	}
 	for i := range h.Trailer {
 		if c.w {
 			c.wh.BS(h.Trailer[i])

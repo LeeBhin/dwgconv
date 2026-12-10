@@ -112,6 +112,9 @@ func (x *ctx) entityCommon(m *dxf.Mapper, o *dwg.Object) {
 	}
 	x.NameRef(m, 8, &e.Layer, "LAYER", 5)
 	x.ltype(m, e)
+	if x.d.Version.R2007 {
+		x.entityMaterial(m, e)
+	}
 	x.color(m, e)
 	m.FloatDef(48, &e.LtypeScale, 1)
 	if !m.Reading() {
@@ -121,30 +124,44 @@ func (x *ctx) entityCommon(m *dxf.Mapper, o *dwg.Object) {
 		m.Int16Def(60, &e.Invisible, 0)
 	}
 	lw := lineweightToDXF(e.Lineweight)
+	explicitByLayer := false
 	if !m.Reading() {
 		if e.Lineweight != 29 { // 29 is the canonical ByLayer and is omitted; 28 is written as -1
 			m.Int16(370, &lw)
 		}
 	} else {
+		explicitByLayer = m.Has(370)
 		m.Int16Def(370, &lw, -1)
 	}
 	if !m.Reading() {
-		if e.MatFlags == 3 {
-			x.HandleRef(m, 347, &e.Material, 5)
+		// DXF 380 numbers ByBlock and the dictionary default in the
+		// opposite order to their two-bit DWG representations.
+		if e.PlotFlags == 1 || e.PlotFlags == 2 {
+			mode := int16(3 - e.PlotFlags)
+			m.Int16(380, &mode)
 		}
 		if e.PlotFlags == 3 {
 			x.HandleRef(m, 390, &e.PlotStyle, 5)
 		}
+		shadow := int16(e.Shadow)
+		m.Int16Def(284, &shadow, 0)
 	} else {
 		e.Lineweight = lineweightFromDXF(lw)
-		if m.Has(347) {
-			x.HandleRef(m, 347, &e.Material, 5)
-			e.MatFlags = 3
+		if explicitByLayer && lw == -1 {
+			e.Lineweight = 28
+		}
+		var mode int16
+		m.Int16Def(380, &mode, 0)
+		if mode == 1 || mode == 2 {
+			e.PlotFlags = byte(3 - mode)
 		}
 		if m.Has(390) {
 			x.HandleRef(m, 390, &e.PlotStyle, 5)
 			e.PlotFlags = 3
 		}
+		var shadow int16
+		m.Int16Def(284, &shadow, 0)
+		e.Shadow = byte(shadow)
 		o.Owner = dwg.Ref{Code: 4, H: owner}
 		switch {
 		case paper && owner == x.ps:
@@ -154,6 +171,44 @@ func (x *ctx) entityCommon(m *dxf.Mapper, o *dwg.Object) {
 		default:
 			e.EntMode = 0
 		}
+	}
+}
+
+func (x *ctx) entityMaterial(m *dxf.Mapper, e *dwg.EntityCommon) {
+	materials := x.byName["MATERIAL"]
+	handle := e.Material.H
+	if m.Reading() {
+		// Older DXF writers place 347 after the color or lineweight.
+		// Looking it up must not skip those independent properties.
+		defer m.Seek(m.Pos())
+	}
+	if !m.Reading() {
+		switch e.MatFlags {
+		case 0:
+			return
+		case 1:
+			handle = materials["BYBLOCK"]
+		case 2:
+			handle = materials["GLOBAL"]
+		}
+		if handle == 0 {
+			return
+		}
+	}
+	m.Handle(347, &handle)
+	if !m.Reading() || handle == 0 {
+		return
+	}
+	switch handle {
+	case materials["BYLAYER"]:
+		e.MatFlags = 0
+	case materials["BYBLOCK"]:
+		e.MatFlags = 1
+	case materials["GLOBAL"]:
+		e.MatFlags = 2
+	default:
+		e.MatFlags = 3
+		e.Material = dwg.Ref{Code: 5, H: handle}
 	}
 }
 
@@ -250,9 +305,6 @@ func (x *ctx) xdata(m *dxf.Mapper, o *dwg.Object) {
 			}
 			w.Str(1001, app)
 			for _, g := range gs {
-				if g.Code == 1005 && x.d.ByHandle[g.Handle()] == nil {
-					g.Value = "0" // dangling reference, as ODA writes it
-				}
 				if g.Code == 1000 {
 					w.Str(1000, g.Value) // \U+ escapes are converted like other strings
 					continue

@@ -52,6 +52,8 @@ type TextCommon struct {
 	HAlign     int16
 	VAlign     int16
 	Style      Ref
+
+	explicitExtrusion bool // some writers store the default normal as three bitdoubles
 }
 
 func (t *TextCommon) data(c *codec) {
@@ -64,7 +66,17 @@ func (t *TextCommon) data(c *codec) {
 	if f&0x02 == 0 {
 		c.DD2(&t.Alignment, t.Insertion)
 	}
-	c.BE(&t.Extrusion)
+	defaultNormal := [3]float64{0, 0, 1}
+	short := t.Extrusion == defaultNormal && !t.explicitExtrusion
+	c.B(&short)
+	if short {
+		t.Extrusion = defaultNormal
+	} else {
+		c.BD3(&t.Extrusion)
+	}
+	if !c.w {
+		t.explicitExtrusion = !short
+	}
 	c.BT(&t.Thickness)
 	if f&0x04 == 0 {
 		c.RD(&t.Oblique)

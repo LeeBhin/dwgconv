@@ -47,6 +47,7 @@ type Record struct {
 type Section struct {
 	Name    string
 	Records []*Record
+	Groups  []Group // section-level data, e.g. THUMBNAILIMAGE has no records
 }
 
 // File is a parsed DXF.
@@ -120,6 +121,8 @@ func Parse(r io.Reader) (*File, error) {
 			sec.Records = append(sec.Records, rec)
 		case rec != nil:
 			rec.Groups = append(rec.Groups, g)
+		case sec.Name == "THUMBNAILIMAGE":
+			sec.Groups = append(sec.Groups, g)
 		}
 	}
 	return f, nil

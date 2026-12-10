@@ -8,8 +8,8 @@ import (
 
 // Mapper binds DXF groups to Go values in either direction, so each record layout is
 // described once. Writing emits groups in call order. Reading consumes the record
-// sequentially: each binding searches forward for its code, but never past the next
-// subclass marker (100), so absent optional groups keep their default.
+// sequentially within its subclass or embedded object, so absent optional
+// groups keep their default even when the next component reuses the code.
 type Mapper struct {
 	w   *Writer
 	rec *Record
@@ -32,7 +32,7 @@ func (m *Mapper) find(code int) int {
 		if c == code {
 			return i
 		}
-		if c == 100 && code != 100 {
+		if c == 100 || c == 101 {
 			return -1
 		}
 	}
@@ -117,32 +117,28 @@ func (m *Mapper) FloatDef(code int, v *float64, def float64) {
 func (m *Mapper) AngleDef(code int, rad *float64, def float64) {
 	if !m.Reading() {
 		if *rad != def {
-			m.w.raw(code, FormatFloat(roundDeg(*rad*180/math.Pi)))
+			m.w.Float(code, *rad*degreesPerRadian)
 		}
 		return
 	}
 	*rad = def
 	if g, ok := m.take(code); ok {
-		*rad = g.Float() * math.Pi / 180
+		*rad = g.Float() / degreesPerRadian
 	}
 }
 
 // Angle binds a radian angle as DXF degrees, always written.
 func (m *Mapper) Angle(code int, rad *float64) {
 	if !m.Reading() {
-		m.w.raw(code, FormatFloat(roundDeg(*rad*180/math.Pi)))
+		m.w.Float(code, *rad*degreesPerRadian)
 		return
 	}
 	if g, ok := m.take(code); ok {
-		*rad = g.Float() * math.Pi / 180
+		*rad = g.Float() / degreesPerRadian
 	}
 }
 
-// roundDeg drops the last-bit noise of the radian to degree conversion (90.00000000000001 -> 90).
-func roundDeg(v float64) float64 {
-	r, _ := strconv.ParseFloat(strconv.FormatFloat(v, 'g', 15, 64), 64)
-	return r
-}
+const degreesPerRadian = 180 / math.Pi
 
 func (m *Mapper) Int16(code int, v *int16) {
 	if !m.Reading() {

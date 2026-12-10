@@ -42,3 +42,28 @@ func TestSmallSectionDefaults(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestPreviewTrailingBytes(t *testing.T) {
+	p := Preview{Entries: []PreviewEntry{{Code: 1, Data: []byte{2, 4}}}, Trailing: []byte{0, 0xad, 9}}
+	raw := p.Encode()
+	got, err := DecodePreview(raw)
+	if err != nil || !bytes.Equal(got.Encode(), raw) {
+		t.Fatalf("preview with trailing data: %v", err)
+	}
+	raw[len(raw)-len(p.Trailing)-1] ^= 1
+	if _, err := DecodePreview(raw); err == nil {
+		t.Fatal("accepted a damaged logical end sentinel")
+	}
+}
+
+func TestHeaderWithoutTrailer(t *testing.T) {
+	v := versionOf("AC1024")
+	h := HeaderDefaults()
+	h.noTrailer = true
+	h.HasSizeHi = headerHasSizeHi(v, 8)
+	raw := h.Encode(v, textCodecFor(30))
+	got, err := DecodeHeader(raw, v, textCodecFor(30), 8)
+	if err != nil || !got.noTrailer || !bytes.Equal(got.Encode(v, textCodecFor(30)), raw) {
+		t.Fatalf("trailerless header: %v", err)
+	}
+}

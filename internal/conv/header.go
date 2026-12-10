@@ -114,7 +114,7 @@ func (x *ctx) headerValue(v any, e dwg.HeaderDXFVar) []string {
 	case dwg.JulianDate:
 		return []string{f(t.Float())}
 	case dwg.CmColor:
-		return []string{strconv.Itoa(t.DXFIndex())}
+		return []string{strconv.Itoa(int(dCmcACI(&t)))}
 	case dwg.Ref:
 		c := e.Codes[0]
 		if c == 5 || c >= 300 {

@@ -64,7 +64,7 @@ func init() {
 				var z float64
 				m.Float(141, &z)
 				m.Float(142, &z)
-				cCMC(m, 63, &amb)
+				eCMC(m, 63, &amb)
 			}
 			return
 		}
@@ -76,7 +76,7 @@ func init() {
 		m.Byte(282, &b.DefLightType)
 		m.Float(141, &b.Brightness)
 		m.Float(142, &b.Contrast)
-		cCMC(m, 63, &b.AmbientColor)
+		eCMC(m, 63, &b.AmbientColor)
 		x.HandleRefOpt(m, 361, &b.Sun, 3)
 	})
 
@@ -136,24 +136,6 @@ func cRefList(m *dxf.Mapper, x *ctx, code int, refs *[]dwg.Ref, refCode byte) {
 		var r dwg.Ref
 		x.HandleRef(m, code, &r, refCode)
 		*refs = append(*refs, r)
-	}
-}
-
-// cCMC binds a CMC color as code (ACI), 420+code-62... (421/431 for 63).
-func cCMC(m *dxf.Mapper, code int, c *dwg.CmColor) {
-	m.Int16(code, &c.Index)
-	rgbCode := 420 + (code - 62)
-	if !m.Reading() {
-		if uint32(c.RGB)>>24 == 0xC2 {
-			rgb := c.RGB & 0xFFFFFF
-			m.Int32(rgbCode, &rgb)
-		}
-		return
-	}
-	if m.Has(rgbCode) {
-		var rgb int32
-		m.Int32(rgbCode, &rgb)
-		c.RGB = rgb | -0x3E000000
 	}
 }
 

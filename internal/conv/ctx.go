@@ -27,6 +27,7 @@ type ctx struct {
 	measurement int16
 	// outVersion is the DWG version being written (import only).
 	outVersion string
+	importErr  error
 	// omitted is the set of objects ODA leaves out of the DXF (computed lazily, see eODAOmits).
 	omitted map[uint64]bool
 	// blockOwner maps entities (and BLOCK/ENDBLK) to the block record listing them.
@@ -34,14 +35,18 @@ type ctx struct {
 	// auxVersion/auxMaint are the drawing format of the source (AcDb:AuxHeader), written in proxies.
 	auxVersion, auxMaint int
 	// asm is the binary ACIS data of the DXF's ACDSDATA section by entity handle (import);
-	// asmOut collects the entities' binary ACIS data for that section (export).
-	asm    map[uint64][]byte
-	asmOut []asmRecord
+	asm        map[uint64][]byte
+	thumbnails map[uint64][]byte
+	acdsOut    []dwg.AcDsRecord
 }
 
 func newCtx(d *dwg.Document) *ctx {
 	x := &ctx{d: d, names: map[uint64]string{}, byName: map[string]map[string]uint64{}}
 	for _, o := range d.Objects {
+		if material, ok := o.Body.(*dwg.Material); ok {
+			x.addName("MATERIAL", material.Name, o.Handle)
+			continue
+		}
 		t, ok := tableOf[o.TypeName(d.Classes.Classes)]
 		if !ok {
 			continue
@@ -182,7 +187,7 @@ func (x *ctx) numberBlockNames() {
 		return
 	}
 	paper := 0
-	live := -1 // position among the entries that exist (as dAnonName counts); specials come first
+	live := -1 // position among live entries, including the two special spaces
 	for _, r := range controlEntries(ctl) {
 		if x.d.ByHandle[r.H] != nil {
 			live++
@@ -191,15 +196,19 @@ func (x *ctx) numberBlockNames() {
 		if !ok {
 			continue
 		}
-		up := strings.ToUpper(name)
+		// Several distinct blocks can carry the same numbered name in DWG.
+		// Enumerate the entire namespace so INSERTs remain unambiguous in DXF.
+		base := dwgBlockName(name)
 		switch {
-		case up == "*PAPER_SPACE":
+		case strings.EqualFold(base, "*PAPER_SPACE"):
 			if paper > 0 {
-				x.addName("BLOCK_RECORD", fmt.Sprintf("%s%d", name, paper-1), r.H)
+				x.addName("BLOCK_RECORD", fmt.Sprintf("%s%d", base, paper-1), r.H)
+			} else if name != base {
+				x.addName("BLOCK_RECORD", base, r.H)
 			}
 			paper++
-		case isAnonymousBase(name):
-			x.addName("BLOCK_RECORD", fmt.Sprintf("%s%d", name, live-2), r.H)
+		case isAnonymousBase(base):
+			x.addName("BLOCK_RECORD", fmt.Sprintf("%s%d", base, live-2), r.H)
 		}
 	}
 }

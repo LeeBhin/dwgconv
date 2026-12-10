@@ -1,0 +1,310 @@
+package conv
+
+import (
+	"bytes"
+	"math"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/LeeBhin/dwgconv/internal/container"
+	"github.com/LeeBhin/dwgconv/internal/dwg"
+	"github.com/LeeBhin/dwgconv/internal/dxf"
+)
+
+func TestAnonymousBlockNamesAgreeWithTheirReferences(t *testing.T) {
+	d := dwg.NewDocument("AC1018", 30)
+	control := &dwg.TableControl{Special: []dwg.Ref{{H: 10}, {H: 11}}, Entries: []dwg.Ref{{H: 12}, {H: 13}}}
+	d.Add(&dwg.Object{Type: 0x30, Handle: 1, Body: control})
+	for i, name := range []string{"*Model_Space", "*Paper_Space", "*M5", "*M5"} {
+		d.Add(&dwg.Object{Type: 0x31, Handle: uint64(10 + i), Owner: dwg.Ref{Code: 4, H: 1},
+			Body: &dwg.BlockHeader{TableEntry: dwg.TableEntry{Name: name}, Anonymous: i >= 2}})
+	}
+	x := newCtx(d)
+	for i, want := range []string{"*M0", "*M1"} {
+		h := uint64(12 + i)
+		o := d.ByHandle[h]
+		var buf bytes.Buffer
+		w := dxf.NewWriter(&buf)
+		w.Str(0, "SECTION")
+		w.Str(2, "TABLES")
+		x.exportRecord(w, o)
+		w.Str(0, "ENDSEC")
+		w.Str(0, "EOF")
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		f, err := dxf.Parse(&buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recordName, _ := f.Section("TABLES").Records[0].Value(2)
+		if x.names[h] != want || recordName != want || x.byName["BLOCK_RECORD"][want] != h {
+			t.Fatalf("handle %X: block record %q, reference name %q, want %q", h, recordName, x.names[h], want)
+		}
+	}
+}
+
+func TestMTextEmbeddedCoordinatesStayInTheirOwnComponent(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	x := &ctx{d: d}
+	rec := &dxf.Record{Type: "MTEXT", Groups: []dxf.Group{
+		{Code: 5, Value: "12"}, {Code: 330, Value: "1"}, {Code: 100, Value: "AcDbEntity"}, {Code: 8, Value: "0"},
+		{Code: 100, Value: "AcDbMText"}, {Code: 10, Value: "24"}, {Code: 20, Value: "10"},
+		{Code: 40, Value: "2"}, {Code: 71, Value: "1"}, {Code: 72, Value: "5"}, {Code: 1, Value: "note"},
+		{Code: 73, Value: "1"}, {Code: 44, Value: "1"},
+		{Code: 101, Value: "Embedded Object"}, {Code: 70, Value: "1"},
+		{Code: 10, Value: "1"}, {Code: 20, Value: "0"}, {Code: 30, Value: "0"},
+		{Code: 11, Value: "24"}, {Code: 21, Value: "10"}, {Code: 31, Value: "0"},
+		{Code: 40, Value: "12"}, {Code: 41, Value: "0"}, {Code: 42, Value: "10"}, {Code: 43, Value: "2"},
+		{Code: 71, Value: "2"}, {Code: 72, Value: "1"}, {Code: 44, Value: "12"},
+		{Code: 45, Value: "3"}, {Code: 73, Value: "0"}, {Code: 74, Value: "0"}, {Code: 46, Value: "-2"},
+	}}
+	b := x.importRecord(rec, true).Body.(*dwg.MText)
+	if b.XAxis != [3]float64{1, 0, 0} || b.ColType != 2 || b.ColCount != 1 || b.LineSpStyle != 1 || b.LineSpFactor != 1 {
+		t.Fatalf("incorrectly read MTEXT direction, spacing or column data: %+v", b)
+	}
+}
+
+func TestSplineFitMethodWithStoredControlPoints(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	x := &ctx{d: d}
+	r := &dxf.Record{Type: "SPLINE", Groups: []dxf.Group{
+		{Code: 100, Value: "AcDbSpline"}, {Code: 70, Value: "1152"}, {Code: 71, Value: "1"},
+		{Code: 72, Value: "4"}, {Code: 73, Value: "2"}, {Code: 74, Value: "0"},
+		{Code: 40, Value: "0"}, {Code: 40, Value: "0"}, {Code: 40, Value: "1"}, {Code: 40, Value: "1"},
+		{Code: 10, Value: "1"}, {Code: 20, Value: "2"}, {Code: 30, Value: "0"},
+		{Code: 10, Value: "3"}, {Code: 20, Value: "4"}, {Code: 30, Value: "0"},
+	}}
+	b := &dwg.Spline{}
+	splineFields(dxf.NewReadMapper(r), x, nil, b)
+	if b.FitLayout(true) || b.KnotParam != 2 || b.Flags1&1 == 0 || len(b.Knots) != 4 ||
+		!slices.Equal(b.CtrlPts, [][3]float64{{1, 2, 0}, {3, 4, 0}}) {
+		t.Fatalf("fit editing mode discarded its stored control polygon: %+v", b)
+	}
+}
+
+func TestProxyObjectWithEmbeddedStreams(t *testing.T) {
+	for _, version := range []string{"AC1027", "AC1032"} {
+		d := dwg.NewDocument(version, 30)
+		x := &ctx{d: d, outVersion: version}
+		body := &dwg.ProxyObject{ClassID: 750, DrawingFormat: 25 | 104<<16, Version: 25, MaintVersion: 104,
+			OrigDataFormat: true, Data: []byte{0xa0}, DataBits: 3, Strings: []byte{0xc0}, StringBits: 2,
+			ObjIDs: []dwg.Ref{{Code: 5, H: 9}}}
+		obj := &dwg.Object{Type: 499, Handle: 5, Owner: dwg.Ref{Code: 4, H: 1}, XDicMiss: true, Body: body}
+		var out bytes.Buffer
+		w := dxf.NewWriter(&out)
+		w.Str(0, "SECTION")
+		w.Str(2, "OBJECTS")
+		x.exportRecord(w, obj)
+		w.Str(0, "ENDSEC")
+		w.Str(0, "EOF")
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		f, err := dxf.Parse(&out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		back := x.importRecord(f.Section("OBJECTS").Records[0], false)
+		if back == nil || back.Type != 499 || x.importErr != nil {
+			t.Fatalf("%s: genuine proxy not restored: %v", version, x.importErr)
+		}
+		b := back.Body.(*dwg.ProxyObject)
+		if b.ClassID != 750 || !b.OrigDataFormat || b.DataBits != 3 || !bytes.Equal(b.Data, body.Data) ||
+			b.StringBits != 2 || !bytes.Equal(b.Strings, body.Strings) || !slices.Equal(b.ObjIDs, body.ObjIDs) ||
+			(d.Version.R2018 && (b.Version != 25 || b.MaintVersion != 104)) ||
+			(!d.Version.R2018 && b.DrawingFormat != body.DrawingFormat) {
+			t.Fatalf("%s: proxy payload changed: %+v", version, b)
+		}
+	}
+}
+
+func TestDetachedRecordsKeepTheirMissingOwner(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	d.File = &container.File{Version: "AC1032"}
+	x := &ctx{d: d, hdr: &dwg.Header{}, outVersion: "AC1032"}
+	x.hdr.Vars.DictNamedObjects.H = 1
+	d.Add(&dwg.Object{Type: 0x2a, Handle: 1, Body: &dwg.Dictionary{}})
+	for _, o := range []*dwg.Object{
+		{Type: 0x2a, Handle: 7, Owner: dwg.Ref{Code: 4, H: 55}, XDicMiss: true,
+			Body: &dwg.Dictionary{Names: []string{"setting"}, Items: []dwg.Ref{{Code: 2, H: 8}}}},
+		{Type: 0x4f, Handle: 8, Owner: dwg.Ref{Code: 4, H: 7}, XDicMiss: true, Body: &dwg.XRecord{Cloning: 1}},
+	} {
+		o.Raw = o.Encode(d.Version, d.Text)
+		d.Add(o)
+	}
+	x.prepareDXFObjects()
+	if len(eDict(x.d.ByHandle[1]).Names) != 2 || len(eDict(d.ByHandle[1]).Names) != 0 {
+		t.Fatal("detached records should be carried only in the exported dictionary")
+	}
+	x.restoreNativeRecords()
+	if x.d.ByHandle[7].Type != 0x2a || x.d.ByHandle[7].Owner.H != 55 || x.d.ByHandle[8].Owner.H != 7 ||
+		len(eDict(x.d.ByHandle[1]).Names) != 0 {
+		t.Fatal("detached dictionary and its child lost their original ownership")
+	}
+}
+
+func TestLinetypeTextOffsets(t *testing.T) {
+	for _, tc := range []struct {
+		wide   bool
+		labels []string
+		second int16
+	}{
+		{true, []string{"배관🚰", "B", "🚰"}, 5}, // two BMP code units, a surrogate pair, then NUL
+		{false, []string{"café", "B", "fé"}, 5},
+	} {
+		text := dwg.TextCodecFor(30)
+		b := dwg.Ltype{Dashes: []dwg.LtypeDash{{ShapeFlag: 2}, {ShapeFlag: 0}, {ShapeFlag: 2}, {ShapeFlag: 2}}}
+		if !dLtypeBuildArea(&b, tc.labels, tc.wide, text) || b.Dashes[2].ShapeCode != tc.second {
+			t.Fatalf("wide=%v: dash offsets %+v", tc.wide, b.Dashes)
+		}
+		for i, d := range []int{0, 2, 3} {
+			if s := dLtypeText(b.StringArea, int(b.Dashes[d].ShapeCode), tc.wide, text); s != tc.labels[i] {
+				t.Errorf("dash %d: %q, want %q", d, s, tc.labels[i])
+			}
+		}
+		if dLtypeBuildArea(&b, []string{strings.Repeat("A", 256), "B", "C"}, tc.wide, text) {
+			t.Fatal("accepted a label without room for its terminator")
+		}
+	}
+}
+
+func TestCubicFitControls(t *testing.T) {
+	pts := [][3]float64{{0, 0, 0}, {1, 1, 0}, {2, 0, 0}}
+	knots, ctrl := cubicFitControls(pts)
+	wantKnots := []float64{0, 0, 0, 0, math.Sqrt2, 2 * math.Sqrt2, 2 * math.Sqrt2, 2 * math.Sqrt2, 2 * math.Sqrt2}
+	wantCtrl := [][3]float64{{0, 0, 0}, {1.0 / 3, 0.5, 0}, {1, 1.5, 0}, {5.0 / 3, 0.5, 0}, {2, 0, 0}}
+	if len(knots) != len(wantKnots) || len(ctrl) != len(wantCtrl) {
+		t.Fatalf("got knots %v, controls %v", knots, ctrl)
+	}
+	for i, v := range wantKnots {
+		if math.Abs(knots[i]-v) > 1e-12 {
+			t.Errorf("knot %d: %g, want %g", i, knots[i], v)
+		}
+	}
+	for i, p := range wantCtrl {
+		for axis, v := range p {
+			if math.Abs(ctrl[i][axis]-v) > 1e-12 {
+				t.Errorf("control %d: %v, want %v", i, ctrl[i], p)
+			}
+		}
+	}
+	if k, c := cubicFitControls([][3]float64{pts[0], pts[1], pts[1], pts[2]}); k != nil || c != nil {
+		t.Fatalf("repeated fit point produced %v, %v", k, c)
+	}
+}
+
+func TestDistinctArcAnglesSurviveDXF(t *testing.T) {
+	start := math.Pi / 2
+	end := math.Nextafter(start, math.Inf(1))
+	var buf bytes.Buffer
+	w := dxf.NewWriter(&buf)
+	m := dxf.NewWriteMapper(w)
+	m.Angle(50, &start)
+	m.AngleDef(51, &end, 0)
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	read := dxf.NewReadMapper(&dxf.Record{Groups: parseGroups(buf.String())})
+	var a, b float64
+	read.Angle(50, &a)
+	read.AngleDef(51, &b, 0)
+	if a != start || b != end {
+		t.Fatalf("arc [%g, %g] became [%g, %g]", start, end, a, b)
+	}
+}
+
+func TestHatchEllipseQuadrants(t *testing.T) {
+	// A full turn and a near-full turn select different hatch boundaries.
+	for i := -4; i <= 8; i++ {
+		angle := float64(i) * (math.Pi / 2)
+		if bEllipseParam(angle, 0.10) != angle || bEllipseGeo(angle, 0.10) != angle {
+			t.Errorf("ellipse boundary moved off axis at %g radians", angle)
+		}
+	}
+}
+
+func TestAcDsPropertyOrder(t *testing.T) {
+	f := &dxf.File{Sections: []*dxf.Section{{Name: "ACDSDATA", Records: []*dxf.Record{
+		{Type: "ACDSRECORD", Groups: []dxf.Group{{Code: 2, Value: "Thumbnail_Data"}, {Code: 310, Value: "1234"},
+			{Code: 2, Value: "AcDbDs::ID"}, {Code: 320, Value: "A"}, {Code: 2, Value: "ASM_Data"}, {Code: 310, Value: "AB"}, {Code: 310, Value: "CD"}}},
+	}}}}
+	x := &ctx{}
+	x.importAcds(f)
+	if !bytes.Equal(x.thumbnails[10], []byte{0x12, 0x34}) || !bytes.Equal(x.asm[10], []byte{0xAB, 0xCD}) {
+		t.Fatalf("binary properties: %x, %x", x.thumbnails[10], x.asm[10])
+	}
+}
+
+func TestNativeControlCarrier(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	d.File = &container.File{Version: "AC1032"}
+	root := &dwg.Object{Handle: 1, Type: 0x2A, Body: &dwg.Dictionary{}}
+	d.Add(root)
+	control := &dwg.Object{Handle: 12, Type: 0x46, Owner: dwg.Ref{Code: 4}, XDicMiss: true, Body: &dwg.TableControl{}}
+	control.Raw = control.Encode(d.Version, d.Text)
+	d.Add(control)
+	x := &ctx{d: d, hdr: &dwg.Header{}, outVersion: "AC1032"}
+	x.hdr.Vars.DictNamedObjects.H = root.Handle
+	x.prepareDXFObjects()
+	carrier := x.d.ByHandle[control.Handle]
+	if carrier.Type != 0x4F || carrier.Owner.H != root.Handle || len(eDict(root).Items) != 0 || d.ByHandle[control.Handle] != control {
+		t.Fatal("expected a dictionary-owned XRECORD in the export copy")
+	}
+	x.outVersion = "AC1027"
+	x.restoreNativeRecords()
+	if carrier.Type != 0x4F {
+		t.Fatal("restored a control into another version")
+	}
+	x.outVersion = "AC1032"
+	x.restoreNativeRecords()
+	if carrier.Type != control.Type || !bytes.Equal(carrier.Raw, control.Raw) || len(eDict(x.d.ByHandle[root.Handle]).Items) != 0 {
+		t.Fatal("failed to restore the original control and dictionary")
+	}
+	broken := bytes.Clone(control.Raw)
+	broken[len(broken)-1] ^= 1
+	if d.DecodeUnownedControl(broken, control.Handle) != nil || d.DecodeUnownedControl(control.Raw, 99) != nil {
+		t.Fatal("accepted a changed control")
+	}
+}
+
+func TestTableStyleExtensionPreservesEntries(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	dict := &dwg.Dictionary{Names: []string{"Existing"}, Items: []dwg.Ref{{Code: 2, H: 12}}}
+	d.Add(&dwg.Object{Handle: 10, Type: 0x2A, Body: dict})
+	style := &dwg.TableStyle{CellStyles: []dwg.CellStyle{{ID: 22, Name: "Custom", Margins: [6]float64{2, 3}, MarginOverride: 1}}}
+	d.Add(&dwg.Object{Handle: 11, XDic: dwg.Ref{Code: 3, H: 10}, Body: style})
+	d.Add(&dwg.Object{Handle: 1, Type: 0x2a, Body: &dwg.Dictionary{}})
+	x := &ctx{d: d, hdr: &dwg.Header{}}
+	x.hdr.Vars.DictNamedObjects.H = 1
+	x.hdr.Vars.HANDSEED.H = 30
+	x.prepareDXFObjects()
+	exportDict := eDict(x.d.ByHandle[10])
+	if !slices.Equal(dict.Names, []string{"Existing"}) || !slices.Equal(exportDict.Names, []string{"Existing", cellStyleMapKey}) {
+		t.Fatalf("dictionary entries: source %v, exported %v", dict.Names, exportDict.Names)
+	}
+	m := x.d.ByHandle[cellStyleMapHandle(exportDict)]
+	if m == nil || m.Owner.H != 10 || len(m.Body.(*dwg.CellStyleMap).CellStyles) != 1 {
+		t.Fatal("missing cell style map")
+	}
+	root := eDict(x.d.ByHandle[1])
+	if len(root.Names) != 1 || root.Names[0] != "ACDB_RECOMPOSE_DATA" {
+		t.Fatal("missing table style recomposition record")
+	}
+	rec := x.d.ByHandle[root.Items[0].H].Body.(*dwg.XRecord)
+	got := eXRecordGroups(rec.Data, d.Version.R2007, d.Text)
+	if !slices.Equal(got, []dxf.Group{{Code: 90, Value: "1"}, {Code: 330, Value: "B"}}) {
+		t.Fatalf("recomposition groups: %v", got)
+	}
+	// Simulate the classic DXF TABLESTYLE import before attaching the richer map.
+	imported := &dwg.TableStyle{}
+	copyStyle := *x.d.ByHandle[11]
+	copyStyle.Body = imported
+	x.d.Objects[1] = &copyStyle
+	x.d.ByHandle[11] = &copyStyle
+	x.restoreTableStyleMaps()
+	if len(imported.CellStyles) != 1 || imported.CellStyles[0].Name != "Custom" || imported.CellStyles[0].Margins[1] != 3 {
+		t.Fatalf("cell style data lost: %+v", imported.CellStyles)
+	}
+}

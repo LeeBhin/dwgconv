@@ -40,6 +40,9 @@ func (b *TableControl) specialCount() int {
 
 func (b *TableControl) data(c *codec, o *Object) {
 	n := c.BLCount(len(b.Entries))
+	if !c.w && (n < 0 || n > c.hdl.Remaining()/8) {
+		panic("invalid table entry count")
+	}
 	b.Entries = Slice(c, b.Entries, n)
 	if !c.w {
 		b.Special = make([]Ref, b.specialCount())

@@ -23,6 +23,20 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 		mp.preHandle(m, x, o)
 	}
 	w.Handle(mp.handleCode, o.Handle)
+	if _, ok := o.Body.(*dwg.ProxyObject); ok {
+		// A fixed proxy can describe the same class and drawing version as a
+		// class instance exported as a proxy. Keep its physical DWG type.
+		w.Str(102, nativeProxyGroup)
+		w.Str(102, "}")
+	}
+	if shape, ok := o.Body.(*dwg.Shape); ok {
+		// DXF 2 names a glyph in an external shape file. A stream-only
+		// conversion can still preserve its DWG index and STYLE reference.
+		w.Str(102, "{DWGCONV_SHAPE")
+		w.Int(70, int64(shape.ShapeNo))
+		w.Handle(340, shape.ShapeFile.H)
+		w.Str(102, "}")
+	}
 	if o.IsEntity {
 		x.entityCommon(m, o)
 	} else {

@@ -93,12 +93,28 @@ func init() {
 		mtextFields(m, x, o, b)
 	})
 	register("SHAPE", 0x21, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Shape) {
-		// unverified: no SHAPE in the samples. DXF 2 is the shape name; it needs the shape file
-		// contents to resolve, so the number is not round-tripped here.
 		m.Subclass("AcDbShape")
 		m.FloatDef(39, &b.Thickness, 0)
 		m.Point3(10, &b.Insertion)
 		m.Float(40, &b.Scale)
+		name := strconv.Itoa(int(uint16(b.ShapeNo)))
+		m.Str(2, &name)
+		if m.Reading() {
+			// A numeric label is the fallback when no external glyph name is available.
+			n, _ := strconv.ParseUint(name, 10, 16)
+			b.ShapeNo = int16(n)
+			inRef := false
+			for _, g := range m.Record().Groups {
+				switch {
+				case g.Code == 102:
+					inRef = g.Value == "{DWGCONV_SHAPE"
+				case inRef && g.Code == 70:
+					b.ShapeNo = int16(g.Int())
+				case inRef && g.Code == 340:
+					b.ShapeFile = dwg.Ref{Code: 5, H: g.Handle()}
+				}
+			}
+		}
 		m.AngleDef(50, &b.Rotation, 0)
 		m.FloatDef(41, &b.WidthFact, 1)
 		m.AngleDef(51, &b.Oblique, 0)
@@ -178,8 +194,8 @@ func attrLockToEED(x *ctx, o *dwg.Object, lock bool) {
 	o.EED = append(o.EED, dwg.EED{App: dwg.Ref{Code: 5, H: app}, Data: data})
 }
 
-// blockFlags builds BLOCK group 70. Bit 2 follows the block's actual non-constant ATTDEFs
-// (as ODA writes it), not the stored BLOCK_RECORD flag.
+// BLOCK group 70 marks a block as having variable attributes when its
+// header enables them and the block contains a non-constant ATTDEF.
 func blockFlags(x *ctx, h *dwg.BlockHeader) int16 {
 	attribs := false
 	for _, e := range h.Entities {
@@ -191,7 +207,7 @@ func blockFlags(x *ctx, h *dwg.BlockHeader) int16 {
 		}
 	}
 	var f int16
-	for i, b := range []bool{h.Anonymous, attribs, h.IsXref, h.XrefOverlaid, h.Xdep, h.Loaded} {
+	for i, b := range []bool{h.Anonymous, h.HasAttribs && attribs, h.IsXref, h.XrefOverlaid, h.Xdep, h.Loaded} {
 		if b {
 			f |= 1 << i
 		}

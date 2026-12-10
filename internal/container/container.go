@@ -70,7 +70,6 @@ type R21StoredPage struct {
 
 // File is a parsed DWG container.
 type File struct {
-
 	Version  string
 	Prefix   [0x80]byte // raw bytes 0x00..0x7F (version, codepage, page addresses...)
 	Header   [0x6C]byte // decrypted file header data
@@ -313,6 +312,9 @@ func (f *File) Write() []byte {
 		for start := 0; start < len(s.Data); start += m {
 			chunk := make([]byte, m)
 			copy(chunk, s.Data[start:])
+			if s.Name == "AcDb:Preview" && start == 0 {
+				chunk = rebasePreview(chunk, uint32(len(out)+0x20))
+			}
 			payload := chunk
 			if s.Compressed == 2 {
 				payload = Compress(chunk)
@@ -437,4 +439,3 @@ func (f *File) Write() []byte {
 	copy(out[0xEC:0x100], magic[0xEC:0x100])
 	return append(out, enc[:]...)
 }
-

@@ -168,7 +168,7 @@ func bGradientACI(x *ctx, o *dwg.Object, i int) int16 {
 
 // bEllipseGeo converts a parametric ellipse angle to the geometric angle, keeping whole turns.
 func bEllipseGeo(t, ratio float64) float64 {
-	if ratio == 1 || ratio == 0 {
+	if ratio == 1 || ratio == 0 || math.Remainder(t, math.Pi/2) == 0 {
 		return t
 	}
 	return bNearTurn(math.Atan2(ratio*math.Sin(t), math.Cos(t)), t)
@@ -176,7 +176,7 @@ func bEllipseGeo(t, ratio float64) float64 {
 
 // bEllipseParam is the inverse of bEllipseGeo.
 func bEllipseParam(g, ratio float64) float64 {
-	if ratio == 1 || ratio == 0 {
+	if ratio == 1 || ratio == 0 || math.Remainder(g, math.Pi/2) == 0 {
 		return g
 	}
 	return bNearTurn(math.Atan2(math.Sin(g)/ratio, math.Cos(g)), g)

@@ -68,6 +68,7 @@ type AcisSilhouette struct {
 	Dir         [3]float64
 	Up          [3]float64
 	Perspective bool
+	HasWires    bool
 	Wires       []AcisWire
 }
 
@@ -205,7 +206,13 @@ func (b *Acis) data(c *codec, o *Object) {
 					c.BD3(&s.Dir)
 					c.BD3(&s.Up)
 					c.B(&s.Perspective)
-					s.Wires = cWires(c, s.Wires)
+					if c.w && len(s.Wires) != 0 {
+						s.HasWires = true
+					}
+					c.B(&s.HasWires)
+					if s.HasWires {
+						s.Wires = cWires(c, s.Wires)
+					}
 				}
 				if !c.w && c.dat.Remaining() == 0 {
 					return

@@ -39,6 +39,8 @@ func TestCMappingsRoundTrip(t *testing.T) {
 					}}}}}
 		}
 		cases := []*dwg.Object{
+			{Type: 0x21, Body: &dwg.Shape{ShapeNo: 513, ShapeFile: dwg.Ref{Code: 5, H: 0x99}, Scale: 2,
+				Insertion: [3]float64{7, 11, 0}, WidthFact: 0.75, Extrusion: [3]float64{0, 0, 1}}},
 			{Type: 0x19, Body: &dwg.DimRadius{DimCommon: dc, Pt10: [3]float64{1, 1, 0}, Pt15: [3]float64{2, 2, 0}, LeaderLen: 3}},
 			{Type: 0x17, Body: &dwg.DimAng3Pt{DimCommon: dc, Pt13: [3]float64{1, 0, 0}}},
 			{Type: 0x14, Body: &dwg.DimOrdinate{DimCommon: dc, Pt13: [3]float64{1, 0, 0}, Flags2: 1}},

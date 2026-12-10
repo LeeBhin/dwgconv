@@ -294,14 +294,18 @@ func cTextValue(text string) dwg.TableValue {
 
 // isTableRoundTrip reports the XRECORD AutoCAD and ODA write under ACAD_XREC_ROUNDTRIP to carry
 // the separate TABLECONTENT / TABLEGEOMETRY objects of a table in DXF.
-func isTableRoundTrip(r *dxf.Record) bool {
-	if r.Type != "XRECORD" {
+func isTableRoundTrip(r *dxf.Record, helpers map[uint64]bool) bool {
+	if r.Type != "XRECORD" || len(helpers) == 0 {
 		return false
 	}
+	roundTrip, referencesHelper := false, false
 	for _, g := range r.Groups {
 		if g.Code == 102 && strings.HasPrefix(g.Value, "ACAD_ROUNDTRIP_2008_TABLE") {
-			return true
+			roundTrip = true
+		}
+		if g.Code >= 330 && g.Code <= 369 && helpers[g.Handle()] {
+			referencesHelper = true
 		}
 	}
-	return false
+	return roundTrip && referencesHelper
 }

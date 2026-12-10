@@ -3,8 +3,21 @@ package dwg
 import (
 	"bytes"
 	"os"
+	"reflect"
 	"testing"
 )
+
+func TestAcDsBinaryPropertiesShareHandle(t *testing.T) {
+	records := []AcDsRecord{
+		{Handle: 0x30, Schema: AcDsThumbnail, Data: []byte{1, 2, 3}},
+		{Handle: 0x30, Schema: AcDsASM, Data: []byte("ASM BinaryFile example")},
+		{Handle: 0x44, Schema: AcDsThumbnail, Data: bytes.Repeat([]byte{0xFF, 0}, 130)},
+	}
+	got, err := ParseAcDs(BuildAcDs(records))
+	if err != nil || !reflect.DeepEqual(got, records) {
+		t.Fatalf("decoded binary properties: %#v, %v", got, err)
+	}
+}
 
 // The section of an ODA-written R2018 file with three solids: parse it, rebuild it from the records
 // and parse the result again.
@@ -21,13 +34,12 @@ func TestAcDsRoundTrip(t *testing.T) {
 	if len(m) != len(want) {
 		t.Fatalf("records: %d", len(m))
 	}
-	for h, n := range want {
-		if len(m[h]) != n || !bytes.HasPrefix(m[h], []byte("ASM BinaryFile")) {
-			t.Errorf("%X: %d bytes", h, len(m[h]))
+	for _, r := range m {
+		if len(r.Data) != want[r.Handle] || r.Schema != AcDsASM || !bytes.HasPrefix(r.Data, []byte("ASM BinaryFile")) {
+			t.Errorf("%X: %d bytes", r.Handle, len(r.Data))
 		}
 	}
-	recs := []AcDsRecord{{0x176, m[0x176]}, {0x2E1, m[0x2E1]}, {0x37D, m[0x37D]}}
-	out := BuildAcDs(recs)
+	out := BuildAcDs(m)
 	if len(out) != len(b) {
 		t.Errorf("size %d, ODA %d", len(out), len(b))
 	}
@@ -42,9 +54,9 @@ func TestAcDsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for h := range want {
-		if !bytes.Equal(m2[h], m[h]) {
-			t.Errorf("%X differs after rebuild", h)
+	for i, r := range m {
+		if len(m2) != len(m) || m2[i].Handle != r.Handle || !bytes.Equal(m2[i].Data, r.Data) {
+			t.Errorf("%X differs after rebuild", r.Handle)
 		}
 	}
 }

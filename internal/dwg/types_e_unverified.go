@@ -132,7 +132,7 @@ func (v *Value) code(c *codec, hp bool) {
 		case 2:
 			c.BD(&v.Double)
 		case 4:
-			c.TV(&v.String)
+			codeValueString(c, &v.String, &v.Bytes)
 		case 8, 512:
 			n := c.BLCount(len(v.Bytes))
 			c.Raw(&v.Bytes, n)

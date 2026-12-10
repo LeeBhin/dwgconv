@@ -68,13 +68,21 @@ func FromDXF(f *dxf.File, version string) (dwgData []byte, warnings []string, er
 	for _, t := range strings.Split(os.Getenv("DWGCONV_SKIP"), ",") {
 		skip[t] = t != ""
 	}
+	omittedTableHelpers := make(map[uint64]bool)
+	if section := f.Section("OBJECTS"); section != nil {
+		for _, r := range section.Records {
+			if r.Type == "TABLECONTENT" || r.Type == "TABLEGEOMETRY" {
+				omittedTableHelpers[r.Handle(5)] = true
+			}
+		}
+	}
 	add := func(r *dxf.Record, entity bool) *dwg.Object {
 		if skip[r.Type] { // diagnostics: leave record types out
 			return nil
 		}
 		// the table's classic groups (and, from R2010, its embedded content) carry what the separate
 		// 2008 round-trip objects repeat: those and their xrecord are left out, as ODA does on write
-		if r.Type == "TABLECONTENT" || r.Type == "TABLEGEOMETRY" || isTableRoundTrip(r) {
+		if r.Type == "TABLECONTENT" || r.Type == "TABLEGEOMETRY" || isTableRoundTrip(r, omittedTableHelpers) {
 			return nil
 		}
 		o := x.importRecord(r, entity)
@@ -92,6 +100,9 @@ func FromDXF(f *dxf.File, version string) (dwgData []byte, warnings []string, er
 		if o.Type == 0 {
 			warn = append(warn, r.Type+"(type)")
 			return nil
+		}
+		if thumbnail := x.thumbnails[o.Handle]; d.Version.R2013 && len(thumbnail) != 0 {
+			o.Thumbnail, o.HasDS = thumbnail, true
 		}
 		d.Add(o)
 		return o
@@ -221,6 +232,10 @@ func FromDXF(f *dxf.File, version string) (dwgData []byte, warnings []string, er
 			}
 		}
 	}
+	if x.importErr != nil {
+		return nil, nil, x.importErr
+	}
+	x.restoreTableStyleMaps()
 	x.finishBlockHeaders()
 	fixNullRefs(reflect.ValueOf(&x.hdr.Vars)) // header handles: no code-0 null references either
 	x.markSavedByObjectVersion()
@@ -248,6 +263,7 @@ func FromDXF(f *dxf.File, version string) (dwgData []byte, warnings []string, er
 		}
 	}
 	x.finishHeaderRefs()
+	x.restoreNativeRecords()
 
 	if len(warn) > 0 {
 		counts := map[string]int{}
@@ -261,7 +277,11 @@ func FromDXF(f *dxf.File, version string) (dwgData []byte, warnings []string, er
 		sort.Strings(parts)
 		warnings = parts
 	}
-	dwgData, err = x.encodeFile()
+	preview, err := importPreview(f.Section("THUMBNAILIMAGE"))
+	if err != nil {
+		return nil, warnings, err
+	}
+	dwgData, err = x.encodeFile(headerString(f, "$LASTSAVEDBY"), preview)
 	return dwgData, warnings, err
 }
 
@@ -334,6 +354,11 @@ func (x *ctx) registerNames(f *dxf.File) {
 	}
 	if s := f.Section("OBJECTS"); s != nil {
 		for _, r := range s.Records {
+			if r.Type == "MATERIAL" {
+				if name, ok := r.Value(1); ok {
+					x.addName("MATERIAL", name, r.Handle(5))
+				}
+			}
 			if r.Type == "MLINESTYLE" {
 				if name, ok := r.Value(2); ok {
 					x.addName("MLINESTYLE", name, r.Handle(5))
@@ -447,7 +472,7 @@ func filePrefix(version string, maint byte) [0x80]byte {
 	return p
 }
 
-func (x *ctx) encodeFile() ([]byte, error) {
+func (x *ctx) encodeFile(lastSavedBy string, preview *dwg.Preview) ([]byte, error) {
 	d := x.d
 	v := d.Version
 	sort.SliceStable(d.Objects, func(i, j int) bool { return d.Objects[i].Handle < d.Objects[j].Handle })
@@ -487,17 +512,23 @@ func (x *ctx) encodeFile() ([]byte, error) {
 		var recs []dwg.AcDsRecord
 		for _, o := range d.Objects {
 			if a, ok := o.Body.(*dwg.Acis); ok && !a.Empty && a.Version == 2 && len(a.Data.File) > 0 {
-				recs = append(recs, dwg.AcDsRecord{Handle: o.Handle, Data: a.Data.File})
+				recs = append(recs, dwg.AcDsRecord{Handle: o.Handle, Data: a.Data.File, Schema: dwg.AcDsASM})
+			}
+			if len(o.Thumbnail) != 0 {
+				recs = append(recs, dwg.AcDsRecord{Handle: o.Handle, Data: o.Thumbnail, Schema: dwg.AcDsThumbnail})
 			}
 		}
 		if len(recs) > 0 {
 			list = append(list, sec{"AcDb:AcDsPrototype_1b", 0x7400, 2, dwg.BuildAcDs(recs)})
 		}
 	}
+	summary := dwg.DefaultSummaryInfo(hdr.Vars.TDCREATE, now)
+	summary.LastSavedBy = lastSavedBy
+	picture := preview.Encode()
 	list = append(list, []sec{
 		{"AcDb:AppInfo", 0x300, 1, dwg.DefaultAppInfo("DELTAFlow", "", "DELTAFlow").Encode(d.Text)},
-		{"AcDb:Preview", 0x400, 1, dwg.DefaultPreview().Encode()},
-		{"AcDb:SummaryInfo", 0x100, 1, dwg.DefaultSummaryInfo(hdr.Vars.TDCREATE, now).Encode(v, d.Text)},
+		{"AcDb:Preview", int32(max(0x400, (len(picture)+63)&^63)), 1, picture},
+		{"AcDb:SummaryInfo", 0x100, 1, summary.Encode(v, d.Text)},
 		{"AcDb:RevHistory", 0x7400, 2, dwg.DefaultRevHistory().Encode()},
 		{"AcDb:AcDbObjects", 0x7400, 2, objs},
 		{"AcDb:ObjFreeSpace", 0x7400, 2, dwg.DefaultObjFreeSpace(uint64(len(d.Objects)), now).Encode(v)},
