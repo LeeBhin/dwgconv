@@ -297,10 +297,48 @@ func mtextFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.MText) {
 			addACADBlock(x, o, "ACAD_MTEXT_COLUMN_INFO", gs)
 		}
 	}
-	b.NotAnnotative, b.AVersion, b.ADefault = true, 4, true
+	b.NotAnnotative = !x.d.Version.R2018 || !mtextAnnotativeRecord(m.Record())
+	if !b.NotAnnotative {
+		return // annotation scales own the per-scale insertion and layout data
+	}
+	b.AVersion, b.ADefault = 4, true
 	b.AAttachment = int32(b.Attachment)
 	b.AXAxis, b.AInsertion = b.XAxis, b.Insertion
 	b.ARectWidth, b.ARectHeight = b.RectWidth, b.RectHeight
+}
+
+const mtextAnnotationGroup = "{DWGCONV_MTEXT_ANNOTATION"
+
+// AcadAnnotative xdata stores a format version and the enabled flag inside AnnotativeData.
+func annotativeData(gs []dxf.Group) bool {
+	return len(gs) >= 5 && gs[0].Code == 1000 && strings.EqualFold(gs[0].Value, "AnnotativeData") &&
+		gs[1] == (dxf.Group{Code: 1002, Value: "{"}) && gs[2].Code == 1070 &&
+		gs[3].Code == 1070 && gs[3].Int()&1 != 0 && gs[4] == (dxf.Group{Code: 1002, Value: "}"})
+}
+
+func mtextAnnotativeRecord(r *dxf.Record) bool {
+	annotative := false
+	for i, g := range r.Groups {
+		switch {
+		case g.Code == 102 && g.Value == mtextAnnotationGroup:
+			if i+2 < len(r.Groups) && r.Groups[i+1].Code == 290 && r.Groups[i+2] == (dxf.Group{Code: 102, Value: "}"}) {
+				return r.Groups[i+1].Int() != 0
+			}
+		case g.Code == 1001 && strings.EqualFold(g.Value, "AcadAnnotative"):
+			annotative = annotativeData(r.Groups[i+1:])
+		}
+	}
+	return annotative
+}
+
+func (x *ctx) mtextAnnotativeXData(o *dwg.Object) bool {
+	for _, e := range o.EED {
+		if strings.EqualFold(x.names[e.App.H], "AcadAnnotative") {
+			gs, ok := eedToGroups(e.Data, x.d.Version.R2007, x.d.Text)
+			return ok && annotativeData(gs)
+		}
+	}
+	return false
 }
 
 type mtextCols struct {

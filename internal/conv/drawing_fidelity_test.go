@@ -221,6 +221,28 @@ func TestMTextEmbeddedCoordinatesStayInTheirOwnComponent(t *testing.T) {
 	}
 }
 
+func TestMTextAnnotationStateSurvivesDXF(t *testing.T) {
+	x := &ctx{d: dwg.NewDocument("AC1032", 30)}
+	annotation := []dxf.Group{{Code: 1001, Value: "AcadAnnotative"}, {Code: 1000, Value: "AnnotativeData"},
+		{Code: 1002, Value: "{"}, {Code: 1070, Value: "1"}, {Code: 1070, Value: "1"}, {Code: 1002, Value: "}"}}
+	for _, tc := range []struct {
+		name    string
+		extra   []dxf.Group
+		enabled bool
+	}{
+		{"plain", nil, false},
+		{"standard annotation", annotation, true},
+		{"native without xdata", []dxf.Group{{Code: 102, Value: mtextAnnotationGroup}, {Code: 290, Value: "1"}, {Code: 102, Value: "}"}}, true},
+		{"native off despite xdata", append([]dxf.Group{{Code: 102, Value: mtextAnnotationGroup}, {Code: 290, Value: "0"}, {Code: 102, Value: "}"}}, annotation...), false},
+	} {
+		r := &dxf.Record{Type: "MTEXT", Groups: []dxf.Group{{Code: 5, Value: "21"}, {Code: 100, Value: "AcDbEntity"}, {Code: 100, Value: "AcDbMText"}, {Code: 1, Value: "label"}}}
+		r.Groups = append(r.Groups, tc.extra...)
+		if b := x.importRecord(r, true).Body.(*dwg.MText); b.NotAnnotative == tc.enabled {
+			t.Errorf("%s: incorrect native annotation flag", tc.name)
+		}
+	}
+}
+
 func TestSplineFitMethodWithStoredControlPoints(t *testing.T) {
 	d := dwg.NewDocument("AC1032", 30)
 	x := &ctx{d: d}

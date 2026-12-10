@@ -53,6 +53,12 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 		w.Str(102, nullTextStyleGroup)
 		w.Str(102, "}")
 	}
+	if b, ok := o.Body.(*dwg.MText); ok && x.d.Version.R2018 && !b.NotAnnotative != x.mtextAnnotativeXData(o) {
+		// Some original DWGs have a native annotation flag that differs from their xdata.
+		w.Str(102, mtextAnnotationGroup)
+		w.Int(290, int64(b2i(!b.NotAnnotative)))
+		w.Str(102, "}")
+	}
 	if proxy, ok := o.Body.(*dwg.ProxyObject); ok {
 		// A fixed proxy can describe the same class and drawing version as a
 		// class instance exported as a proxy. Keep its physical DWG type.
