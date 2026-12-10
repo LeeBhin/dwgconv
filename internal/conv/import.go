@@ -252,6 +252,9 @@ func FromDXF(f *dxf.File, version string) (dwgData []byte, warnings []string, er
 		}
 	}
 	for _, o := range d.Objects {
+		if record, ok := o.Body.(symbolTableRecord); ok {
+			x.restoreTableXref(record.SymbolTableEntry())
+		}
 		if bh, ok := o.Body.(*dwg.BlockHeader); ok {
 			bh.InsertCounts = bh.InsertCounts[:0] // one non-zero byte per insert (as AutoCAD writes)
 			for range bh.Inserts {
@@ -283,6 +286,29 @@ func FromDXF(f *dxf.File, version string) (dwgData []byte, warnings []string, er
 	}
 	dwgData, err = x.encodeFile(headerString(f, "$LASTSAVEDBY"), preview)
 	return dwgData, warnings, err
+}
+
+// DXF names a dependent symbol as xref|symbol. DWG also needs a pointer
+// to the external block. Resolve it after all BLOCK definitions are available.
+func (x *ctx) restoreTableXref(entry *dwg.TableEntry) {
+	if !entry.Xdep {
+		return
+	}
+	name := entry.Name
+	for {
+		i := strings.LastIndexByte(name, '|')
+		if i < 0 {
+			return
+		}
+		name = name[:i]
+		h := x.byName["BLOCK_RECORD"][nameKey(name)]
+		if o := x.d.ByHandle[h]; o != nil {
+			if b, ok := o.Body.(*dwg.BlockHeader); ok && (b.IsXref || b.XrefOverlaid) {
+				entry.XrefBlock = dwg.Ref{Code: 5, H: h}
+				return
+			}
+		}
+	}
 }
 
 func headerString(f *dxf.File, name string) string {

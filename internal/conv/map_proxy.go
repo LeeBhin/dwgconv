@@ -42,6 +42,13 @@ func proxyHandleCode(group int) byte {
 
 func init() {
 	register("ACAD_PROXY_OBJECT", 499, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.ProxyObject) {
+		if m.Reading() {
+			groups := m.Record().Groups
+			i := slices.Index(groups, dxf.Group{Code: 102, Value: nativeProxyGroup})
+			if i >= 0 && i+1 < len(groups) && groups[i+1].Code == 1 {
+				b.ClassName = groups[i+1].Value
+			}
+		}
 		m.Subclass("AcDbProxyObject")
 		id := int32(499)
 		m.Int32(90, &id)

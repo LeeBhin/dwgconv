@@ -12,12 +12,12 @@ import (
 
 func init() {
 	register("ATTRIB", 0x02, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Attrib) {
-		textFields(m, x, &b.TextCommon, "AcDbText")
+		textFields(m, x, &b.TextCommon, true)
 		m.Subclass("AcDbAttribute")
 		attribFields(m, x, o, &b.AttribCommon)
 	})
 	register("ATTDEF", 0x03, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Attdef) {
-		textFields(m, x, &b.TextCommon, "AcDbText")
+		textFields(m, x, &b.TextCommon, true)
 		m.Subclass("AcDbAttributeDefinition")
 		m.Str(3, &b.Prompt)
 		attribFields(m, x, o, &b.AttribCommon)

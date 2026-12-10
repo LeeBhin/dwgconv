@@ -339,9 +339,10 @@ func (b *GeoData) handles(c *codec, o *Object) { c.H(&b.HostBlock) }
 // ProxyObject §20.4.90. The wrapped object's data is kept verbatim.
 type ProxyObject struct {
 	ClassID        int32
-	DrawingFormat  int32 // before R2018
-	Version        int32 // R2018+
-	MaintVersion   int32 // R2018+
+	ClassName      string // optional "cn:" wrapper identifier, separate from the wrapped object's strings
+	DrawingFormat  int32  // before R2018
+	Version        int32  // R2018+
+	MaintVersion   int32  // R2018+
 	OrigDataFormat bool
 	Data           []byte
 	DataBits       int
@@ -352,6 +353,13 @@ type ProxyObject struct {
 
 func (b *ProxyObject) data(c *codec, o *Object) {
 	c.BL(&b.ClassID)
+	if c.w {
+		if b.ClassName != "" {
+			c.TV(&b.ClassName)
+		}
+	} else if hasProxyClassName(c) {
+		c.TV(&b.ClassName)
+	}
 	if c.R2018 {
 		c.BL(&b.Version)
 		c.BL(&b.MaintVersion)
@@ -363,6 +371,33 @@ func (b *ProxyObject) data(c *codec, o *Object) {
 	if c.R2007 {
 		eRestStrBits(c, &b.Strings, &b.StringBits)
 	}
+}
+
+// Earlier producers can omit this field. Inspect the length and marker
+// before consuming the inline R2004 data or the separate R2007+ strings.
+func hasProxyClassName(c *codec) bool {
+	r := c.dat
+	width := 8
+	if c.R2007 {
+		r, width = c.str, 16
+		if r == nil || r == c.dat {
+			return false
+		}
+	}
+	if r.Remaining() < 18 {
+		return false
+	}
+	probe := *r
+	length := int(uint16(probe.BS()))
+	if length < 3 || length > probe.Remaining()/width {
+		return false
+	}
+	for _, want := range []byte("cn:") {
+		if probe.RC() != want || (width == 16 && probe.RC() != 0) {
+			return false
+		}
+	}
+	return true
 }
 
 func (b *ProxyObject) handles(c *codec, o *Object) { eRestHandles(c, &b.ObjIDs) }

@@ -12,6 +12,51 @@ import (
 	"github.com/LeeBhin/dwgconv/internal/dxf"
 )
 
+func TestUnjustifiedAttributeKeepsItsStoredAlignmentPoint(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	x := &ctx{d: d}
+	r := &dxf.Record{Type: "ATTDEF", Groups: []dxf.Group{
+		{Code: 5, Value: "15"}, {Code: 100, Value: "AcDbText"}, {Code: 10, Value: "3"}, {Code: 20, Value: "1"},
+		{Code: 100, Value: "AcDbAttributeDefinition"}, {Code: 2, Value: "TAG"},
+		{Code: 11, Value: "3"}, {Code: 21, Value: "1"}, {Code: 31, Value: "0"},
+	}}
+	obj := x.importRecord(r, true)
+	a := obj.Body.(*dwg.Attdef)
+	if a.Alignment != [2]float64{3, 1} || a.DataFlags&2 != 0 {
+		t.Fatalf("stored attribute alignment lost: %v, flags %X", a.Alignment, a.DataFlags)
+	}
+	var out bytes.Buffer
+	w := dxf.NewWriter(&out)
+	x.exportRecord(w, obj)
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(strings.ReplaceAll(out.String(), "\r", ""), "\n 11\n"); n != 1 {
+		t.Fatalf("expected one alignment point in the attribute subclass, got %d", n)
+	}
+}
+
+func TestExternalSymbolTableReferences(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	for i, name := range []string{"Plant", "Plant|Unit", "Local"} {
+		d.Add(&dwg.Object{Type: 0x31, Handle: uint64(i + 10), Body: &dwg.BlockHeader{
+			TableEntry: dwg.TableEntry{Name: name}, IsXref: i == 0, XrefOverlaid: i == 1}})
+	}
+	x := newCtx(d)
+	for _, tc := range []struct {
+		name      string
+		dependent bool
+		want      uint64
+	}{{"plant|pipes", true, 10}, {"Plant|UNIT|labels", true, 11},
+		{"Plant|detail|labels", true, 10}, {"Local|text", true, 0}, {"Plant|pipes", false, 0}} {
+		entry := dwg.TableEntry{Name: tc.name, Xdep: tc.dependent, XrefBlock: dwg.Ref{Code: 5}}
+		x.restoreTableXref(&entry)
+		if entry.XrefBlock != (dwg.Ref{Code: 5, H: tc.want}) {
+			t.Errorf("%s with dependency %v: got %+v, want %X", tc.name, tc.dependent, entry.XrefBlock, tc.want)
+		}
+	}
+}
+
 func TestAnonymousBlockNamesAgreeWithTheirReferences(t *testing.T) {
 	d := dwg.NewDocument("AC1018", 30)
 	control := &dwg.TableControl{Special: []dwg.Ref{{H: 10}, {H: 11}}, Entries: []dwg.Ref{{H: 12}, {H: 13}}}
@@ -85,13 +130,20 @@ func TestSplineFitMethodWithStoredControlPoints(t *testing.T) {
 }
 
 func TestProxyObjectWithEmbeddedStreams(t *testing.T) {
-	for _, version := range []string{"AC1027", "AC1032"} {
+	for _, version := range []string{"AC1018", "AC1021", "AC1027", "AC1032"} {
 		d := dwg.NewDocument(version, 30)
 		x := &ctx{d: d, outVersion: version}
-		body := &dwg.ProxyObject{ClassID: 750, DrawingFormat: 25 | 104<<16, Version: 25, MaintVersion: 104,
+		body := &dwg.ProxyObject{ClassID: 750, ClassName: "cn:CustomStyle", DrawingFormat: 25 | 104<<16, Version: 25, MaintVersion: 104,
 			OrigDataFormat: true, Data: []byte{0xa0}, DataBits: 3, Strings: []byte{0xc0}, StringBits: 2,
 			ObjIDs: []dwg.Ref{{Code: 5, H: 9}}}
 		obj := &dwg.Object{Type: 499, Handle: 5, Owner: dwg.Ref{Code: 4, H: 1}, XDicMiss: true, Body: body}
+		if !d.Version.R2007 {
+			body.Strings, body.StringBits = nil, 0
+		}
+		decoded := d.DecodeNativeRecord(obj.Encode(d.Version, d.Text), obj.Handle)
+		if decoded == nil || decoded.Body.(*dwg.ProxyObject).ClassName != body.ClassName {
+			t.Fatalf("%s: native proxy class name was not decoded", version)
+		}
 		var out bytes.Buffer
 		w := dxf.NewWriter(&out)
 		w.Str(0, "SECTION")
@@ -111,8 +163,8 @@ func TestProxyObjectWithEmbeddedStreams(t *testing.T) {
 			t.Fatalf("%s: genuine proxy not restored: %v", version, x.importErr)
 		}
 		b := back.Body.(*dwg.ProxyObject)
-		if b.ClassID != 750 || !b.OrigDataFormat || b.DataBits != 3 || !bytes.Equal(b.Data, body.Data) ||
-			b.StringBits != 2 || !bytes.Equal(b.Strings, body.Strings) || !slices.Equal(b.ObjIDs, body.ObjIDs) ||
+		if b.ClassID != 750 || b.ClassName != body.ClassName || !b.OrigDataFormat || b.DataBits != 3 || !bytes.Equal(b.Data, body.Data) ||
+			b.StringBits != body.StringBits || !bytes.Equal(b.Strings, body.Strings) || !slices.Equal(b.ObjIDs, body.ObjIDs) ||
 			(d.Version.R2018 && (b.Version != 25 || b.MaintVersion != 104)) ||
 			(!d.Version.R2018 && b.DrawingFormat != body.DrawingFormat) {
 			t.Fatalf("%s: proxy payload changed: %+v", version, b)

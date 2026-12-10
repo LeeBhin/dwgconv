@@ -17,7 +17,7 @@ func init() {
 		}
 	})
 	register("TEXT", 0x01, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Text) {
-		textFields(m, x, &b.TextCommon, "AcDbText")
+		textFields(m, x, &b.TextCommon, false)
 		m.Subclass("AcDbText")
 		m.Int16Def(73, &b.VAlign, 0)
 		if m.Reading() {
@@ -28,8 +28,8 @@ func init() {
 
 // textFields binds the AcDbText part shared by TEXT, ATTRIB and ATTDEF (vertical alignment excluded,
 // since ATTRIB/ATTDEF place it in their own subclass).
-func textFields(m *dxf.Mapper, x *ctx, t *dwg.TextCommon, subclass string) {
-	m.Subclass(subclass)
+func textFields(m *dxf.Mapper, x *ctx, t *dwg.TextCommon, attribute bool) {
+	m.Subclass("AcDbText")
 	m.FloatDef(39, &t.Thickness, 0)
 	ins := [3]float64{t.Insertion[0], t.Insertion[1], t.Elevation}
 	m.Point3(10, &ins)
@@ -43,8 +43,8 @@ func textFields(m *dxf.Mapper, x *ctx, t *dwg.TextCommon, subclass string) {
 	m.Int16Def(72, &t.HAlign, 0)
 	al := [3]float64{t.Alignment[0], t.Alignment[1], t.Elevation}
 	if !m.Reading() {
-		// written when stored, and whenever the text is aligned (ODA writes 0,0 then)
-		if t.DataFlags&0x02 == 0 || t.HAlign != 0 || t.VAlign != 0 {
+		// Unjustified attributes carry their stored point in the attribute subclass.
+		if t.HAlign != 0 || t.VAlign != 0 || (!attribute && t.DataFlags&0x02 == 0) {
 			m.Point3(11, &al)
 		}
 	} else if m.Has(11) {
@@ -64,7 +64,7 @@ func textDataFlags(t *dwg.TextCommon) byte {
 	if t.Elevation == 0 {
 		f |= 0x01
 	}
-	if t.HAlign == 0 && t.VAlign == 0 {
+	if t.HAlign == 0 && t.VAlign == 0 && t.Alignment == [2]float64{} {
 		f |= 0x02
 	}
 	if t.Oblique == 0 {

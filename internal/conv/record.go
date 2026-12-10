@@ -7,6 +7,10 @@ import (
 	"github.com/LeeBhin/dwgconv/internal/dxf"
 )
 
+type symbolTableRecord interface {
+	SymbolTableEntry() *dwg.TableEntry
+}
+
 // exportRecord writes one entity or object record (0, 5, common groups, fields, xdata).
 func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 	mp := mappingFor(o)
@@ -23,10 +27,13 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 		mp.preHandle(m, x, o)
 	}
 	w.Handle(mp.handleCode, o.Handle)
-	if _, ok := o.Body.(*dwg.ProxyObject); ok {
+	if proxy, ok := o.Body.(*dwg.ProxyObject); ok {
 		// A fixed proxy can describe the same class and drawing version as a
 		// class instance exported as a proxy. Keep its physical DWG type.
 		w.Str(102, nativeProxyGroup)
+		if proxy.ClassName != "" {
+			w.Str(1, proxy.ClassName)
+		}
 		w.Str(102, "}")
 	}
 	if shape, ok := o.Body.(*dwg.Shape); ok {
@@ -88,15 +95,9 @@ func (x *ctx) importRecord(r *dxf.Record, entity bool) *dwg.Object {
 	}
 	mp.fields(m, x, o, o.Body)
 	x.xdata(m, o)
-	// table records keep a null external-reference block handle as a hard pointer (code 5)
-	if f := reflect.ValueOf(o.Body).Elem().FieldByName("XrefBlock"); f.IsValid() {
-		if r := f.Interface().(dwg.Ref); r.H == 0 {
-			f.Set(reflect.ValueOf(dwg.Ref{Code: 5}))
-		}
-	}
 	// table records written by AutoCAD carry the "referenced" bit (64); DXF does not, so set it
-	if f := reflect.ValueOf(o.Body).Elem().FieldByName("Flag64"); f.IsValid() && f.Kind() == reflect.Bool {
-		f.SetBool(true)
+	if record, ok := o.Body.(symbolTableRecord); ok {
+		record.SymbolTableEntry().Flag64 = true
 	}
 	fixNullRefs(reflect.ValueOf(o.Body))
 	if _, ok := o.Body.(*dwg.BlockHeader); ok {

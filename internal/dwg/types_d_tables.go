@@ -75,6 +75,9 @@ type TableEntry struct {
 	XrefBlock Ref    `conv:"derived"` // external reference block handle (hard pointer)
 }
 
+// SymbolTableEntry exposes the shared fields of a symbol table record.
+func (e *TableEntry) SymbolTableEntry() *TableEntry { return e }
+
 func (e *TableEntry) dData(c *codec) {
 	c.TV(&e.Name)
 	c.B(&e.Flag64)
