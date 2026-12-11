@@ -24,6 +24,8 @@ type ctx struct {
 	byName map[string]map[string]uint64 // DXF table -> upper(name) -> handle
 	ms, ps uint64                       // *Model_Space / *Paper_Space block records
 	hdr    *dwg.Header
+	// firstTextStyle is the first non-shape record in the STYLE table.
+	firstTextStyle uint64
 	// measurement is $MEASUREMENT (stored in AcDb:Template, not the header).
 	measurement int16
 	// outVersion is the DWG version being written (import only).
@@ -153,8 +155,13 @@ func (x *ctx) disambiguateSymbolNames() {
 			if record == nil || record.Type != o.Type+1 {
 				continue
 			}
-			if style, ok := record.Body.(*dwg.Style); ok && style.IsShapeFile {
-				continue
+			if style, ok := record.Body.(*dwg.Style); ok {
+				if style.IsShapeFile {
+					continue
+				}
+				if x.firstTextStyle == 0 {
+					x.firstTextStyle = r.H
+				}
 			}
 			name, ok := entryName(record)
 			if !ok || x.names[r.H] != name {
@@ -220,18 +227,16 @@ func (x *ctx) NameRef(m *dxf.Mapper, code int, r *dwg.Ref, table string, refCode
 	}
 }
 
-// NameRefDef is NameRef where the record named def is implied when the group is absent (e.g. STANDARD).
-func (x *ctx) NameRefDef(m *dxf.Mapper, code int, r *dwg.Ref, table string, refCode byte, def string) {
-	dh := x.byName[table][nameKey(def)]
-	if !m.Reading() {
-		if r.H == dh {
-			return
-		}
-		x.NameRef(m, code, r, table, refCode)
+// Autodesk readers interpret omitted text styles using the default STYLE record.
+// A separate record named Standard therefore needs its own explicit reference.
+func (x *ctx) textStyleRef(m *dxf.Mapper, r *dwg.Ref) {
+	standard := x.byName["STYLE"]["STANDARD"]
+	if m.Reading() {
+		*r = dwg.Ref{Code: 5, H: standard} // older exports omit group 7 for Standard
+	} else if r.H == standard && r.H == x.firstTextStyle {
 		return
 	}
-	*r = dwg.Ref{Code: refCode, H: dh}
-	x.NameRef(m, code, r, table, refCode)
+	x.NameRef(m, 7, r, "STYLE", 5)
 }
 
 // HandleRef binds a handle reference written as hex (330/340/350/360...).

@@ -38,7 +38,7 @@ func textFields(m *dxf.Mapper, x *ctx, t *dwg.TextCommon, attribute bool) {
 	m.AngleDef(50, &t.Rotation, 0)
 	m.FloatDef(41, &t.WidthFact, 1)
 	m.AngleDef(51, &t.Oblique, 0)
-	x.NameRefDef(m, 7, &t.Style, "STYLE", 5, "Standard")
+	x.textStyleRef(m, &t.Style)
 	m.Int16Def(71, &t.Generation, 0)
 	m.Int16Def(72, &t.HAlign, 0)
 	al := [3]float64{t.Alignment[0], t.Alignment[1], t.Elevation}

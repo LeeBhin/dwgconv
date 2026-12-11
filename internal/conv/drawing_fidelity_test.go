@@ -386,6 +386,38 @@ func TestShapeFileDoesNotReplaceTheTextStyleWithTheSameName(t *testing.T) {
 	}
 }
 
+func TestStandardTextStyleInDXF(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		entries  []dwg.Ref
+		explicit bool
+	}{
+		{"default record", []dwg.Ref{{H: 10}, {H: 11}}, false},
+		{"separate record", []dwg.Ref{{H: 11}, {H: 10}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := dwg.NewDocument("AC1032", 30)
+			d.Add(&dwg.Object{Type: 0x34, Handle: 1, Body: &dwg.TableControl{Entries: tc.entries}})
+			d.Add(&dwg.Object{Type: 0x35, Handle: 10, Body: &dwg.Style{TableEntry: dwg.TableEntry{Name: "Standard"}}})
+			d.Add(&dwg.Object{Type: 0x35, Handle: 11, Body: &dwg.Style{TableEntry: dwg.TableEntry{Name: "Notes"}}})
+			x := newCtx(d)
+			for _, body := range []dwg.Body{&dwg.Text{}, &dwg.MText{}, &dwg.Attrib{}, &dwg.Attdef{}} {
+				*entityTextStyle(body) = dwg.Ref{Code: 5, H: 10}
+				o := &dwg.Object{Handle: 20, IsEntity: true, Ent: &dwg.EntityCommon{}, Body: body}
+				r := fidelityRecord(t, x, o)
+				if name, ok := r.Value(7); ok != tc.explicit || (ok && name != "Standard") {
+					t.Errorf("%s exported text style %q, want explicit=%t", r.Type, name, tc.explicit)
+				}
+				// Older DXFs from this writer omit group 7 for Standard.
+				r.Groups = slices.DeleteFunc(r.Groups, func(g dxf.Group) bool { return g.Code == 7 })
+				if got := entityTextStyle(x.importRecord(r, true).Body).H; got != 10 {
+					t.Errorf("%s with omitted style resolved to handle %X", r.Type, got)
+				}
+			}
+		})
+	}
+}
+
 func TestNullTextStyleCanBeEditedInDXF(t *testing.T) {
 	d := dwg.NewDocument("AC1032", 30)
 	d.Add(&dwg.Object{Type: 0x35, Handle: 10, Body: &dwg.Style{TableEntry: dwg.TableEntry{Name: "Standard"}}})

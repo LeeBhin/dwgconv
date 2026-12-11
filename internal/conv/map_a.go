@@ -244,7 +244,7 @@ func mtextFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.MText) {
 	m.Int16(71, &b.Attachment)
 	m.Int16(72, &b.DrawingDir)
 	mtextValue(m, &b.Value)
-	x.NameRefDef(m, 7, &b.Style, "STYLE", 5, "Standard")
+	x.textStyleRef(m, &b.Style)
 	m.Extrusion(&b.Extrusion)
 	m.Point3Def(11, &b.XAxis, [3]float64{1, 0, 0})
 	m.Int16(73, &b.LineSpStyle)
