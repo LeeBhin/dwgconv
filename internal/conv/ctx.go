@@ -140,6 +140,8 @@ func (x *ctx) disambiguateSymbolNames() {
 			table, prefix = "LAYER", "DWGCONV_LAYER_"
 		case 0x34:
 			table, prefix = "STYLE", "DWGCONV_STYLE_"
+		case 0x42:
+			table, prefix = "APPID", "DWGCONV_APPID_"
 		case 0x44:
 			table, prefix = "DIMSTYLE", "DWGCONV_DIMSTYLE_"
 		default:

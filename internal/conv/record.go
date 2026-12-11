@@ -14,6 +14,7 @@ const nullTextStyleGroup = "{DWGCONV_NULL_TEXT_STYLE"
 const duplicateLayerGroup = "{DWGCONV_LAYER_NAME"
 const duplicateStyleGroup = "{DWGCONV_STYLE_NAME"
 const dimStyleNameGroup = "{DWGCONV_DIMSTYLE_NAME"
+const appIDNameGroup = "{DWGCONV_APPID_NAME"
 const shapeTextStyleGroup = "{DWGCONV_TEXT_SHAPE_STYLE"
 const duplicateBlockGroup = "{DWGCONV_BLOCK_NAME"
 const noDataStoreFlagGroup = "{DWGCONV_NO_ACDS_FLAG"
@@ -119,6 +120,8 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 		nativeName, group = b.Name, duplicateLayerGroup
 	case *dwg.DimStyle:
 		nativeName, group = b.Name, dimStyleNameGroup
+	case *dwg.AppID:
+		nativeName, group = b.Name, appIDNameGroup
 	case *dwg.BlockHeader:
 		if !strings.HasPrefix(b.Name, "*") {
 			nativeName, group = b.Name, duplicateBlockGroup

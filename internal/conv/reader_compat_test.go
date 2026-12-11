@@ -151,6 +151,34 @@ func TestInvalidSymbolNamesRoundTrip(t *testing.T) {
 	}
 }
 
+func TestDuplicateApplicationNamesKeepXdataHandles(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	d.Add(&dwg.Object{Type: 0x42, Handle: 1, Body: &dwg.TableControl{Entries: []dwg.Ref{{H: 10}, {H: 11}}}})
+	for _, h := range []uint64{10, 11} {
+		d.Add(&dwg.Object{Type: 0x43, Handle: h, Body: &dwg.AppID{TableEntry: dwg.TableEntry{Name: "App"}}})
+	}
+	x := newCtx(d)
+	apps := []*dxf.Record{{Type: "TABLE", Groups: []dxf.Group{{Code: 2, Value: "APPID"}}}, fidelityRecord(t, x, d.ByHandle[10]), fidelityRecord(t, x, d.ByHandle[11])}
+	y := newCtx(dwg.NewDocument("AC1032", 30))
+	y.registerNames(&dxf.File{Sections: []*dxf.Section{{Name: "TABLES", Records: apps}}})
+	for _, r := range apps[1:] {
+		if name := y.importRecord(r, false).Body.(*dwg.AppID).Name; name != "App" {
+			t.Fatalf("native app name %q", name)
+		}
+	}
+	data := groupsToEED([]dxf.Group{{Code: 1070, Value: "3"}}, true, d.Text)
+	o := &dwg.Object{Handle: 20, Type: 0x13, IsEntity: true, Ent: &dwg.EntityCommon{}, Body: &dwg.Line{}, EED: []dwg.EED{{App: dwg.Ref{H: 11}, Data: data}}}
+	r := fidelityRecord(t, x, o)
+	name, _ := r.Value(1001)
+	if name == "App" || name != x.names[11] {
+		t.Fatalf("xdata app was not disambiguated: %q", name)
+	}
+	got := y.importRecord(r, true)
+	if len(got.EED) != 1 || got.EED[0].App.H != 11 || !bytes.Equal(got.EED[0].Data, data) {
+		t.Fatal("xdata application or data changed")
+	}
+}
+
 func TestNullHeaderTextStyleOmitsEmptyVariable(t *testing.T) {
 	x := newCtx(dwg.NewDocument("AC1032", 30))
 	x.addName("STYLE", "Notes", 11)

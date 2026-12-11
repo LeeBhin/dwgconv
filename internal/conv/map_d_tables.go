@@ -48,7 +48,7 @@ func init() {
 	register("LTYPE", 0x39, dLtype)
 	register("STYLE", 0x35, dStyle)
 	register("APPID", 0x43, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.AppID) {
-		dRecord(m, &b.TableEntry, "AcDbRegAppTableRecord", 0)
+		dAliasedRecord(m, x, o, &b.TableEntry, "AcDbRegAppTableRecord", appIDNameGroup, 0)
 		if m.Reading() {
 			b.Unknown = 0
 		}
