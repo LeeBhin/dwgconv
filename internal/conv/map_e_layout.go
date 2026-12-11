@@ -30,7 +30,7 @@ func init() {
 		x.HandleRefOpt(m, 345, &b.NamedUCS, 5)
 		x.HandleRefOpt(m, 346, &b.BaseUCS, 5)
 		if m.Reading() {
-			b.Viewports = x.layoutViewports(b)
+			b.Viewports = x.blockViewports(b.BlockRecord.H)
 			restoreLayoutViewportOrder(m.Record(), b)
 		}
 	})
@@ -41,8 +41,8 @@ func init() {
 
 const layoutViewportsGroup = "{DWGCONV_LAYOUT_VIEWPORTS"
 
-func (x *ctx) layoutViewports(layout *dwg.Layout) []dwg.Ref {
-	block := x.d.ByHandle[layout.BlockRecord.H]
+func (x *ctx) blockViewports(handle uint64) []dwg.Ref {
+	block := x.d.ByHandle[handle]
 	if block == nil {
 		return nil
 	}
@@ -63,7 +63,7 @@ func (x *ctx) layoutViewports(layout *dwg.Layout) []dwg.Ref {
 // a different selection or order. Keep that override only while the block
 // still contains the same viewports after DXF editing.
 func (x *ctx) exportLayoutViewports(w *dxf.Writer, layout *dwg.Layout) {
-	derived := x.layoutViewports(layout)
+	derived := x.blockViewports(layout.BlockRecord.H)
 	if slices.Equal(derived, layout.Viewports) {
 		return
 	}

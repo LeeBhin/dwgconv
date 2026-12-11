@@ -341,6 +341,36 @@ func TestDuplicateLayerNamesKeepEntityReferences(t *testing.T) {
 	}
 }
 
+func TestViewportIDsFollowLayoutBlockOrder(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	d.Add(&dwg.Object{Handle: 10, Type: 0x31, Body: &dwg.BlockHeader{Layout: dwg.Ref{H: 40}, Entities: []dwg.Ref{{H: 30}, {H: 17}, {H: 15}, {H: 25}}}})
+	d.Add(&dwg.Object{Handle: 11, Type: 0x31, Body: &dwg.BlockHeader{Layout: dwg.Ref{H: 41}, Entities: []dwg.Ref{{H: 20}}}})
+	d.Add(&dwg.Object{Handle: 12, Type: 0x31, Body: &dwg.BlockHeader{Layout: dwg.Ref{H: 42}, Entities: []dwg.Ref{{H: 21}}}})
+	d.Add(&dwg.Object{Handle: 40, Type: 0x52, Body: &dwg.Layout{LastViewport: dwg.Ref{H: 15}}})
+	d.Add(&dwg.Object{Handle: 41, Type: 0x52, Body: &dwg.Layout{LastViewport: dwg.Ref{H: 20}}})
+	d.Add(&dwg.Object{Handle: 42, Type: 0x52, Body: &dwg.Layout{}})
+	d.Add(&dwg.Object{Handle: 17, Type: 0x13, Body: &dwg.Line{}})
+	for _, h := range []uint64{15, 20, 21, 25, 30} {
+		view := &dwg.ViewportEnt{}
+		if h == 25 {
+			view.StatusFlags = 0x20000 // switched off
+		}
+		d.Add(&dwg.Object{Handle: h, Type: 0x22, IsEntity: true, Ent: &dwg.EntityCommon{EntMode: 1}, Body: view})
+	}
+	x := newCtx(d)
+	for _, tc := range []struct {
+		handle     uint64
+		id, status string
+	}{{30, "1", "2"}, {15, "2", "1"}, {25, "-1", ""}, {20, "1", "1"}, {21, "-1", ""}} {
+		r := fidelityRecord(t, x, d.ByHandle[tc.handle])
+		id, _ := r.Value(69)
+		status, _ := r.Value(68)
+		if strings.TrimSpace(id) != tc.id || strings.TrimSpace(status) != tc.status {
+			t.Errorf("viewport %X: id/status %s/%s, want %s/%s", tc.handle, id, status, tc.id, tc.status)
+		}
+	}
+}
+
 func TestLayoutViewportListTracksBlockEdits(t *testing.T) {
 	d := dwg.NewDocument("AC1032", 30)
 	header := &dwg.BlockHeader{Entities: []dwg.Ref{{H: 20}, {H: 21}, {H: 22}}}
