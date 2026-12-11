@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"unicode"
 
 	"github.com/LeeBhin/dwgconv/internal/dwg"
 	"github.com/LeeBhin/dwgconv/internal/dxf"
@@ -117,6 +118,15 @@ func (x *ctx) addName(table, name string, h uint64) {
 // nameKey is the lookup key of a table record name: case-insensitive, \U+XXXX escapes resolved.
 func nameKey(name string) string { return strings.ToUpper(dxf.UnescapeU(name)) }
 
+// Named table entries may contain an internal xref separator. Anonymous block
+// names are assigned separately by numberBlockNames.
+func validTableName(name string) bool {
+	name = dxf.UnescapeU(name)
+	return name != "" && name == strings.TrimSpace(name) &&
+		!strings.HasPrefix(name, "|") && !strings.HasSuffix(name, "|") &&
+		!strings.ContainsAny(name, "<>/\\\":;?*,=\x60") && strings.IndexFunc(name, unicode.IsControl) < 0
+}
+
 // DWG uses handles for layer, block and text style references. DXF uses names. Keep the
 // first table entry under its original name (especially layer 0) and give
 // later duplicates an unambiguous name throughout the DXF.
@@ -130,6 +140,8 @@ func (x *ctx) disambiguateSymbolNames() {
 			table, prefix = "LAYER", "DWGCONV_LAYER_"
 		case 0x34:
 			table, prefix = "STYLE", "DWGCONV_STYLE_"
+		case 0x44:
+			table, prefix = "DIMSTYLE", "DWGCONV_DIMSTYLE_"
 		default:
 			continue
 		}
@@ -143,7 +155,7 @@ func (x *ctx) disambiguateSymbolNames() {
 				continue
 			}
 			name, ok := entryName(record)
-			if !ok || name == "" || x.names[r.H] != name {
+			if !ok || x.names[r.H] != name {
 				continue
 			}
 			// numberBlockNames already assigned the anonymous and paper space names.
@@ -151,12 +163,20 @@ func (x *ctx) disambiguateSymbolNames() {
 				continue
 			}
 			key := nameKey(name)
-			if h := first[key]; h == 0 || h == r.H {
+			trimmed := strings.TrimSpace(name)
+			validName := validTableName(name)
+			if h := first[key]; validName && (h == 0 || h == r.H) {
 				first[key] = r.H
 				x.byName[table][key] = r.H
 				continue
 			}
-			alias := fmt.Sprintf("%s%s%X", name[:strings.LastIndexByte(name, '|')+1], prefix, r.H)
+			alias := fmt.Sprintf("%s%X", prefix, r.H)
+			if i := strings.LastIndexByte(name, '|'); i > 0 && validTableName(name[:i]) {
+				alias = name[:i+1] + alias
+			}
+			if !validName && validTableName(trimmed) && x.byName[table][nameKey(trimmed)] == 0 {
+				alias = trimmed
+			}
 			for x.byName[table][nameKey(alias)] != 0 {
 				alias += "_"
 			}

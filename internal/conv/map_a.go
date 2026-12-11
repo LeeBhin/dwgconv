@@ -133,9 +133,7 @@ func init() {
 		m.Extrusion(&b.Extrusion)
 		m.Point3(11, &b.XDir)
 	})
-	register("LEADER", 0x2D, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Leader) {
-		leaderFields(m, x, b)
-	})
+	register("LEADER", 0x2D, leaderFields)
 }
 
 // attribFields binds the AcDbAttribute / AcDbAttributeDefinition tail shared by ATTRIB and ATTDEF.
@@ -501,26 +499,41 @@ func mtextValue(m *dxf.Mapper, v *string) {
 	*v = sb.String()
 }
 
-func leaderFields(m *dxf.Mapper, x *ctx, b *dwg.Leader) {
+func leaderFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Leader) {
 	m.Subclass("AcDbLeader")
 	x.NameRef(m, 3, &b.DimStyle, "DIMSTYLE", 5)
 	m.Bool(71, &b.ArrowheadOn)
 	m.Int16Def(72, &b.PathType, 0)
-	// ODA omits 73 for annotation type 2 (all sample leaders; the DXF reference default is 3).
+	// Block-annotated leaders omit group 73 in the reference exports.
 	m.Int16Def(73, &b.AnnotType, 2)
 	hook := int16(0)
 	if b.HookXDir {
 		hook = 1
 	}
-	m.Int16Def(74, &hook, 0)
+	if m.Reading() && m.Has(75) {
+		hook = 1 // a DXF hook line defaults to the positive X direction flag
+	}
+	m.Int16(74, &hook)
+	points := b.Points
+	hasHook := false
+	if !m.Reading() && len(points) >= 2 {
+		last := len(points) - 1
+		if knee, ok := x.leaderKnee(o, b, points[last-1], points[last]); ok {
+			points = append(points[:last:last], knee, points[last])
+			hasHook = true
+		}
+	}
+	if m.Reading() || hasHook {
+		m.Bool(75, &hasHook)
+	}
 	m.FloatDef(40, &b.BoxHeight, 0)
 	m.FloatDef(41, &b.BoxWidth, 0)
-	n := m.Count(76, len(b.Points))
+	n := m.Count(76, len(points))
 	if m.Reading() {
-		b.Points = make([][3]float64, n)
+		points = make([][3]float64, n)
 	}
-	for i := range b.Points {
-		m.Point3(10, &b.Points[i])
+	for i := range points {
+		m.Point3(10, &points[i])
 	}
 	x.HandleRefOpt(m, 340, &b.Annotation, 5)
 	m.Extrusion(&b.Extrusion)
@@ -528,6 +541,7 @@ func leaderFields(m *dxf.Mapper, x *ctx, b *dwg.Leader) {
 	m.Point3(212, &b.OffsetBlock)
 	m.Point3Def(213, &b.EndPtProj, [3]float64{})
 	if m.Reading() {
+		b.Points = points
 		b.HookXDir = hook != 0
 		if len(b.Points) > 0 {
 			b.Origin = b.Points[0] // not in DXF; the first point is the documented default

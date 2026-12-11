@@ -12,7 +12,7 @@ import (
 // dDimStyle binds a DIMSTYLE record. ODA writes a variable only when it differs from the
 // AutoCAD default (imperial STANDARD), except DIMCLRT (178) which it always writes.
 func dDimStyle(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.DimStyle) {
-	dRecord(m, &b.TableEntry, "AcDbDimStyleTableRecord", 0)
+	dAliasedRecord(m, x, o, &b.TableEntry, "AcDbDimStyleTableRecord", dimStyleNameGroup, 0)
 	r2007 := x.d.Version.R2007
 	str := func(code int, v *string) { m.StrOpt(code, v) }
 	fl := func(code int, v *float64, def float64) { m.FloatDef(code, v, def) }

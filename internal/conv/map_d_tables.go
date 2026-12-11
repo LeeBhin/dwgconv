@@ -91,6 +91,22 @@ func dRecord(m *dxf.Mapper, e *dwg.TableEntry, subclass string, extra int16) int
 	return f
 }
 
+// dAliasedRecord keeps the original DWG name when its DXF alias is unedited.
+func dAliasedRecord(m *dxf.Mapper, x *ctx, o *dwg.Object, e *dwg.TableEntry, subclass, group string, flags int16) int16 {
+	entry := *e
+	if !m.Reading() {
+		if alias, ok := x.names[o.Handle]; ok {
+			entry.Name = alias
+		}
+	}
+	flags = dRecord(m, &entry, subclass, flags)
+	if m.Reading() {
+		*e = entry
+		e.Name = storedSymbolName(m.Record(), group, entry.Name)
+	}
+	return flags
+}
+
 // CMC color methods (high byte of the R2004+ RGB value).
 const (
 	dByLayer   = 0xC0
@@ -181,17 +197,7 @@ func dLayer(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Layer) {
 	if !m.Reading() {
 		f70 = b.Flags&1 | (b.Flags&4)>>1 | (b.Flags&8)>>1
 	}
-	entry := b.TableEntry
-	if !m.Reading() {
-		if alias, ok := x.names[o.Handle]; ok {
-			entry.Name = alias
-		}
-	}
-	f70 = dRecord(m, &entry, "AcDbLayerTableRecord", f70)
-	if m.Reading() {
-		b.TableEntry = entry
-		b.Name = storedSymbolName(m.Record(), duplicateLayerGroup, entry.Name)
-	}
+	f70 = dAliasedRecord(m, x, o, &b.TableEntry, "AcDbLayerTableRecord", duplicateLayerGroup, f70)
 	off := b.Flags&2 != 0
 	dColor(m, &b.Color, 62, off)
 	if m.Reading() {

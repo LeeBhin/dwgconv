@@ -164,25 +164,39 @@ func (x *ctx) entityCommon(m *dxf.Mapper, o *dwg.Object) {
 	}
 	// AC1032 stores a cached representation in AcDbEntity group 160; older
 	// DXFs use 92. A fixed proxy entity has its own graphics field instead.
-	if o.Type != 0x1f2 {
-		if !m.Reading() && e.HasGraphic {
+	if o.Type == 0x1f2 {
+		return // fixed AcDbProxyEntity binds graphics alongside its data
+	}
+	if m.Reading() {
+		graphics := dxf.NewReadMapper(m.Record())
+		graphics.Subclass("AcDbEntity")
+		x.entityGraphics(graphics, o) // includes legacy proxy records
+	} else if _, rawProxy := o.Body.(*dwg.RawBody); !rawProxy {
+		x.entityGraphics(m, o)
+	}
+}
+
+func (x *ctx) entityGraphics(m *dxf.Mapper, o *dwg.Object) {
+	e := o.Ent
+	if !m.Reading() {
+		if e.HasGraphic {
 			m.Writer().Int(160, int64(len(e.Graphic)))
 			m.Writer().Binary(310, e.Graphic)
-		} else if m.Reading() {
-			graphics := dxf.NewReadMapper(m.Record())
-			graphics.Subclass("AcDbEntity")
-			code := 160
-			if !graphics.Has(code) {
-				code = 92
-			}
-			if graphics.Has(code) {
-				n := graphics.Count(code, 0)
-				graphics.Binary(310, &e.Graphic)
-				e.HasGraphic = true
-				if n != len(e.Graphic) {
-					x.importErr = fmt.Errorf("entity %X: expected %d proxy graphics bytes, found %d", o.Handle, n, len(e.Graphic))
-				}
-			}
+		}
+		return
+	}
+	code := 160
+	if !m.Has(code) {
+		code = 92
+	}
+	if m.Has(code) {
+		n := m.Count(code, 0)
+		e.HasGraphic = true
+		if n > 0 {
+			m.Binary(310, &e.Graphic)
+		}
+		if n != len(e.Graphic) {
+			x.importErr = fmt.Errorf("entity %X: expected %d proxy graphics bytes, found %d", o.Handle, n, len(e.Graphic))
 		}
 	}
 }

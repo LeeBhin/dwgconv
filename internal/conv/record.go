@@ -13,6 +13,7 @@ import (
 const nullTextStyleGroup = "{DWGCONV_NULL_TEXT_STYLE"
 const duplicateLayerGroup = "{DWGCONV_LAYER_NAME"
 const duplicateStyleGroup = "{DWGCONV_STYLE_NAME"
+const dimStyleNameGroup = "{DWGCONV_DIMSTYLE_NAME"
 const shapeTextStyleGroup = "{DWGCONV_TEXT_SHAPE_STYLE"
 const duplicateBlockGroup = "{DWGCONV_BLOCK_NAME"
 const noDataStoreFlagGroup = "{DWGCONV_NO_ACDS_FLAG"
@@ -85,6 +86,29 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 		mp.preHandle(m, x, o)
 	}
 	w.Handle(mp.handleCode, o.Handle)
+	if b, ok := o.Body.(*dwg.Wipeout); ok && needsWipeoutClosure(&b.Image) {
+		w.Str(102, wipeoutClosureGroup)
+		w.Int(90, int64(len(b.ClipVerts)))
+		w.Str(102, "}")
+	}
+	if h, ok := o.Body.(*dwg.Hatch); ok {
+		writeInactiveGradient(w, x, o, h)
+	}
+	if x.d.Version.R2018 {
+		var style *dwg.ModelDocViewStyle
+		switch b := o.Body.(type) {
+		case *dwg.SectionViewStyle:
+			style = &b.ModelDocViewStyle
+		case *dwg.DetailViewStyle:
+			style = &b.ModelDocViewStyle
+		}
+		if style != nil && style.Description == "" {
+			w.Str(102, viewStyleNameGroup)
+			w.Str(300, viewStyleDisplayName(x, o))
+			w.Str(301, "")
+			w.Str(102, "}")
+		}
+	}
 	var nativeName, group string
 	switch b := o.Body.(type) {
 	case *dwg.Style:
@@ -93,6 +117,8 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 		}
 	case *dwg.Layer:
 		nativeName, group = b.Name, duplicateLayerGroup
+	case *dwg.DimStyle:
+		nativeName, group = b.Name, dimStyleNameGroup
 	case *dwg.BlockHeader:
 		if !strings.HasPrefix(b.Name, "*") {
 			nativeName, group = b.Name, duplicateBlockGroup
@@ -167,9 +193,11 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 		w.Handle(340, shape.ShapeFile.H)
 		w.Str(102, "}")
 	}
-	if proxy, ok := o.Body.(*dwg.ProxyEntity); ok && proxy.ClassName != "" {
+	if proxy, ok := o.Body.(*dwg.ProxyEntity); ok {
 		w.Str(102, nativeProxyEntityGroup)
-		w.Str(1, proxy.ClassName)
+		if proxy.ClassName != "" {
+			w.Str(1, proxy.ClassName)
+		}
 		w.Str(102, "}")
 	}
 	if o.IsEntity {
@@ -249,6 +277,11 @@ func (x *ctx) importRecord(r *dxf.Record, entity bool) *dwg.Object {
 	x.xdata(m, o)
 	if style := entityTextStyle(o.Body); style != nil {
 		x.restoreTextStyle(r, style)
+	}
+	if leader, ok := o.Body.(*dwg.Leader); ok {
+		if v, _ := r.Value(75); strings.TrimSpace(v) == "1" {
+			x.removeDerivedLeaderKnee(o, leader)
+		}
 	}
 
 	// table records written by AutoCAD carry the "referenced" bit (64); DXF does not, so set it

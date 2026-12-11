@@ -1,13 +1,15 @@
 package conv
 
 import (
+	"fmt"
+
 	"github.com/LeeBhin/dwgconv/internal/dwg"
 	"github.com/LeeBhin/dwgconv/internal/dxf"
 )
 
 func init() {
 	register("ACDBSECTIONVIEWSTYLE", 0, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.SectionViewStyle) {
-		cModelDoc(m, x, &b.ModelDocViewStyle, "AcDbSectionViewStyle")
+		cModelDoc(m, x, o, &b.ModelDocViewStyle, "AcDbSectionViewStyle")
 		cMarker71(m, 0)
 		m.Int32(90, &b.Flags)
 		cMarker71(m, 1)
@@ -58,7 +60,7 @@ func init() {
 		}
 	})
 	register("ACDBDETAILVIEWSTYLE", 0, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.DetailViewStyle) {
-		cModelDoc(m, x, &b.ModelDocViewStyle, "AcDbDetailViewStyle")
+		cModelDoc(m, x, o, &b.ModelDocViewStyle, "AcDbDetailViewStyle")
 		cMarker71(m, 0)
 		m.Int32(90, &b.Flags)
 		cMarker71(m, 1)
@@ -141,7 +143,7 @@ func init() {
 
 // cModelDoc binds AcDbModelDocViewStyle and the leading 70 of the derived subclass.
 // Before R2018 the object has a single string; ODA writes it as both 3 and 300.
-func cModelDoc(m *dxf.Mapper, x *ctx, b *dwg.ModelDocViewStyle, subclass string) {
+func cModelDoc(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.ModelDocViewStyle, subclass string) {
 	r2018 := x.d.Version.R2018
 	m.Subclass("AcDbModelDocViewStyle")
 	m.Int16(70, &b.Flags)
@@ -151,14 +153,32 @@ func cModelDoc(m *dxf.Mapper, x *ctx, b *dwg.ModelDocViewStyle, subclass string)
 	if !r2018 {
 		desc = b.Name
 	}
+	if !m.Reading() && desc == "" {
+		desc = viewStyleDisplayName(x, o)
+	}
 	m.Str(300, &desc)
 	m.Int32(90, &b.Flags90)
 	m.Subclass(subclass)
 	v := b.Version70
 	m.Int16(70, &v)
 	if m.Reading() && r2018 {
-		b.Description, b.Version70 = desc, v
+		b.Description, b.Version70 = storedSymbolName(m.Record(), viewStyleNameGroup, desc), v
 	}
+}
+
+const viewStyleNameGroup = "{DWGCONV_VIEW_STYLE_NAME"
+
+func viewStyleDisplayName(x *ctx, o *dwg.Object) string {
+	if owner := x.d.ByHandle[o.Owner.H]; owner != nil {
+		if dict := eDict(owner); dict != nil {
+			for i, item := range dict.Items {
+				if item.H == o.Handle && i < len(dict.Names) && dict.Names[i] != "" {
+					return dict.Names[i]
+				}
+			}
+		}
+	}
+	return fmt.Sprintf("ViewStyle_%X", o.Handle)
 }
 
 // cMarker71 writes or skips a section marker (71 = 0..4) of the view style records.

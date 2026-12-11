@@ -3,6 +3,7 @@ package conv
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/LeeBhin/dwgconv/internal/dwg"
 	"github.com/LeeBhin/dwgconv/internal/dxf"
@@ -103,35 +104,71 @@ func hatchFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Hatch) {
 	for i := range b.Seeds {
 		m.Point2(10, &b.Seeds[i])
 	}
-	// A solid or patterned hatch can retain gradient settings for later editing.
-	gradient := b.IsGradient != 0 || b.GradReserved != 0 || b.GradAngle != 0 || b.GradShift != 0 ||
-		b.GradSingle != 0 || b.GradTint != 0 || len(b.GradColors) != 0 || b.GradName != ""
-	if (!m.Reading() && gradient) || (m.Reading() && m.Has(450)) {
-		m.Int32(450, &b.IsGradient)
-		m.Int32(451, &b.GradReserved)
-		m.Float(460, &b.GradAngle) // radians in DXF as well
-		m.Float(461, &b.GradShift)
-		m.Int32(452, &b.GradSingle)
-		m.Float(462, &b.GradTint)
-		nc := m.Count(453, len(b.GradColors))
-		if m.Reading() {
-			b.GradColors = make([]dwg.HatchGradColor, nc)
-		}
-		for i := range b.GradColors {
-			g := &b.GradColors[i]
-			m.Float(463, &g.Value)
-			// DWG keeps only the RGB (with a color method byte); the ACI is in the
-			// object's GradientColorNACI xdata, which ODA copies to 63.
-			aci := bGradientACI(x, o, i)
-			m.Int16(63, &aci)
-			rgb := g.RGB & 0xFFFFFF
-			m.Int32(421, &rgb)
-			if m.Reading() {
-				g.RGB = int32(uint32(0xC2000000) | uint32(rgb))
+	if (!m.Reading() && b.IsGradient != 0) || (m.Reading() && m.Has(450)) {
+		hatchGradient(m, x, o, b, false)
+	} else if m.Reading() {
+		// A public gradient, including one added by a DXF editor, takes priority.
+		groups := m.Record().Groups
+		if i := slices.Index(groups, dxf.Group{Code: 102, Value: inactiveGradientGroup}); i >= 0 {
+			fields := groups[i+1:]
+			if end := slices.Index(fields, dxf.Group{Code: 102, Value: "}"}); end >= 0 {
+				hatchGradient(dxf.NewReadMapper(&dxf.Record{Groups: fields[:end]}), x, o, b, true)
 			}
 		}
-		m.Str(470, &b.GradName)
 	}
+}
+
+const inactiveGradientGroup = "{DWGCONV_INACTIVE_GRADIENT"
+
+func writeInactiveGradient(w *dxf.Writer, x *ctx, o *dwg.Object, b *dwg.Hatch) {
+	if b.IsGradient != 0 || (b.GradReserved == 0 && b.GradAngle == 0 && b.GradShift == 0 &&
+		b.GradSingle == 0 && b.GradTint == 0 && len(b.GradColors) == 0 && b.GradName == "") {
+		return
+	}
+	// A DWG pattern or solid fill can retain unused gradient settings. A
+	// gradient tail inside AcDbHatch makes Autodesk try to load a gradient.
+	w.Str(102, inactiveGradientGroup)
+	hatchGradient(dxf.NewWriteMapper(w), x, o, b, true)
+	w.Str(102, "}")
+}
+
+func hatchGradient(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Hatch, inactive bool) {
+	if !inactive {
+		m.Int32(450, &b.IsGradient)
+	}
+	m.Int32(451, &b.GradReserved)
+	m.Float(460, &b.GradAngle) // radians in DXF as well
+	m.Float(461, &b.GradShift)
+	m.Int32(452, &b.GradSingle)
+	m.Float(462, &b.GradTint)
+	nc := m.Count(453, len(b.GradColors))
+	if m.Reading() {
+		if nc < 0 || nc > len(m.Rest())/2 {
+			x.importErr = fmt.Errorf("hatch %X: invalid gradient color count %d", o.Handle, nc)
+			return
+		}
+		b.GradColors = make([]dwg.HatchGradColor, nc)
+	}
+	for i := range b.GradColors {
+		g := &b.GradColors[i]
+		m.Float(463, &g.Value)
+		if inactive {
+			m.Int32(90, &g.RGB) // keep the native color method as well as RGB
+			m.Int16(70, &g.Unk)
+			m.Byte(280, &g.ColorB)
+			continue
+		}
+		// DWG keeps only the RGB (with a color method byte); the ACI is in the
+		// object's GradientColorNACI xdata, which ODA copies to 63.
+		aci := bGradientACI(x, o, i)
+		m.Int16(63, &aci)
+		rgb := g.RGB & 0xFFFFFF
+		m.Int32(421, &rgb)
+		if m.Reading() {
+			g.RGB = int32(uint32(0xC2000000) | uint32(rgb))
+		}
+	}
+	m.Str(470, &b.GradName)
 }
 
 // bGradientACI returns the ACI stored in the "GradientColor<i+1>ACI" xdata of o (0 if absent).
