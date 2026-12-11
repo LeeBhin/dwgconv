@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf16"
@@ -207,6 +208,10 @@ func dLayer(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Layer) {
 	x.NameRef(m, 6, &b.Ltype, "LTYPE", 5)
 	plot := b.Flags&16 != 0
 	if !m.Reading() {
+		// DXF readers require the reserved Defpoints layer to be nonplotting.
+		if strings.EqualFold(x.names[o.Handle], "Defpoints") {
+			plot = false
+		}
 		if !plot {
 			m.Bool(290, &plot)
 		}
@@ -214,6 +219,10 @@ func dLayer(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Layer) {
 		plot = true
 		if m.Has(290) {
 			m.Bool(290, &plot)
+			name, _ := m.Record().Value(2)
+			if !plot && strings.EqualFold(name, "Defpoints") && slices.Contains(m.Record().Groups, dxf.Group{Code: 102, Value: defpointsPlotGroup}) {
+				plot = true
+			}
 		}
 	}
 	lw := lineweightToDXF(byte(b.Flags>>5) & 0x1F)

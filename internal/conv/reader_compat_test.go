@@ -151,6 +151,49 @@ func TestInvalidSymbolNamesRoundTrip(t *testing.T) {
 	}
 }
 
+func TestReservedDefpointsLayerPreservesNativePlotFlag(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	d.Add(&dwg.Object{Type: 0x32, Handle: 1, Body: &dwg.TableControl{Entries: []dwg.Ref{{H: 10}}}})
+	layer := &dwg.Layer{TableEntry: dwg.TableEntry{Name: "dEfPoInTs"}, Flags: 16}
+	d.Add(&dwg.Object{Type: 0x33, Handle: 10, Body: layer})
+	x := newCtx(d)
+	r := fidelityRecord(t, x, d.ByHandle[10])
+	m := dxf.NewReadMapper(r)
+	m.Subclass("AcDbLayerTableRecord")
+	plot := true
+	m.Bool(290, &plot)
+	if plot || x.importRecord(r, false).Body.(*dwg.Layer).Flags&16 == 0 {
+		t.Fatal("Defpoints needs a nonplotting DXF and its original DWG flag")
+	}
+	for i := range r.Groups {
+		if r.Groups[i].Code == 2 {
+			r.Groups[i].Value = "Equipment"
+		}
+	}
+	if x.importRecord(r, false).Body.(*dwg.Layer).Flags&16 != 0 {
+		t.Fatal("renaming the layer must respect its public nonplotting flag")
+	}
+}
+
+func TestOldDWGSolidUsesModernDXFSubclass(t *testing.T) {
+	x := newCtx(dwg.NewDocument("AC1018", 30))
+	for _, typ := range []int{0x25, 0x26, 0x27} {
+		o := &dwg.Object{Type: typ, Handle: 10, IsEntity: true, Ent: &dwg.EntityCommon{}, Body: &dwg.Acis{Empty: true}}
+		r := fidelityRecord(t, x, o)
+		hasSolid := slices.Contains(r.Groups, dxf.Group{Code: 100, Value: "AcDb3dSolid"})
+		if hasSolid != (typ == 0x26) {
+			t.Fatalf("unexpected 3DSOLID subclass for %s", r.Type)
+		}
+		if hasSolid {
+			m := dxf.NewReadMapper(r)
+			m.Subclass("AcDb3dSolid")
+			if !m.Has(350) || x.importRecord(r, true).Body.(*dwg.Acis).HistoryID.H != 0 {
+				t.Fatal("expected a null history handle for an old DWG solid")
+			}
+		}
+	}
+}
+
 func TestDuplicateApplicationNamesKeepXdataHandles(t *testing.T) {
 	d := dwg.NewDocument("AC1032", 30)
 	d.Add(&dwg.Object{Type: 0x42, Handle: 1, Body: &dwg.TableControl{Entries: []dwg.Ref{{H: 10}, {H: 11}}}})

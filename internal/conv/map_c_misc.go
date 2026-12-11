@@ -114,7 +114,9 @@ func cAcis(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Acis) {
 			}
 		}
 	}
-	if o.Type == 0x26 && x.d.Version.R2007 {
+	// The exported DXF is AC1032, including when the source DWG predates
+	// solid history. It requires the 3DSOLID subclass in both cases.
+	if o.Type == 0x26 && (!m.Reading() || x.d.Version.R2007) {
 		m.Subclass("AcDb3dSolid")
 		if m.Reading() && x.d.Version.R2013 {
 			b.HasHistory = m.Has(350)

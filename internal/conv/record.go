@@ -12,6 +12,7 @@ import (
 
 const nullTextStyleGroup = "{DWGCONV_NULL_TEXT_STYLE"
 const duplicateLayerGroup = "{DWGCONV_LAYER_NAME"
+const defpointsPlotGroup = "{DWGCONV_DEFPOINTS_PLOT"
 const duplicateStyleGroup = "{DWGCONV_STYLE_NAME"
 const dimStyleNameGroup = "{DWGCONV_DIMSTYLE_NAME"
 const appIDNameGroup = "{DWGCONV_APPID_NAME"
@@ -118,6 +119,10 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 		}
 	case *dwg.Layer:
 		nativeName, group = b.Name, duplicateLayerGroup
+		if b.Flags&16 != 0 && strings.EqualFold(x.names[o.Handle], "Defpoints") {
+			w.Str(102, defpointsPlotGroup)
+			w.Str(102, "}")
+		}
 	case *dwg.DimStyle:
 		nativeName, group = b.Name, dimStyleNameGroup
 	case *dwg.AppID:
