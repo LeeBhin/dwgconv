@@ -1,6 +1,7 @@
 package conv
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/LeeBhin/dwgconv/internal/dwg"
@@ -88,18 +89,7 @@ func (x *ctx) ownership(m *dxf.Mapper, o *dwg.Object, owner *uint64) {
 // entityCommon binds the common entity groups (after 0/5): ownership, AcDbEntity subclass.
 func (x *ctx) entityCommon(m *dxf.Mapper, o *dwg.Object) {
 	e := o.Ent
-	owner := o.Owner.H
-	if !m.Reading() {
-		switch e.EntMode {
-		case 1:
-			owner = x.ps
-		case 2:
-			owner = x.ms
-		}
-		if b, ok := x.blockOwner[o.Handle]; ok && e.EntMode != 0 {
-			owner = b
-		}
-	}
+	owner := x.entityOwner(o)
 	x.ownership(m, o, &owner)
 	m.Subclass("AcDbEntity")
 	paper := e.EntMode == 1
@@ -172,6 +162,44 @@ func (x *ctx) entityCommon(m *dxf.Mapper, o *dwg.Object) {
 			e.EntMode = 0
 		}
 	}
+	// AC1032 stores a cached representation in AcDbEntity group 160; older
+	// DXFs use 92. A fixed proxy entity has its own graphics field instead.
+	if o.Type != 0x1f2 {
+		if !m.Reading() && e.HasGraphic {
+			m.Writer().Int(160, int64(len(e.Graphic)))
+			m.Writer().Binary(310, e.Graphic)
+		} else if m.Reading() {
+			graphics := dxf.NewReadMapper(m.Record())
+			graphics.Subclass("AcDbEntity")
+			code := 160
+			if !graphics.Has(code) {
+				code = 92
+			}
+			if graphics.Has(code) {
+				n := graphics.Count(code, 0)
+				graphics.Binary(310, &e.Graphic)
+				e.HasGraphic = true
+				if n != len(e.Graphic) {
+					x.importErr = fmt.Errorf("entity %X: expected %d proxy graphics bytes, found %d", o.Handle, n, len(e.Graphic))
+				}
+			}
+		}
+	}
+}
+
+func (x *ctx) entityOwner(o *dwg.Object) uint64 {
+	if o.Ent.EntMode != 0 {
+		if h, ok := x.blockOwner[o.Handle]; ok {
+			return h
+		}
+		switch o.Ent.EntMode {
+		case 1:
+			return x.ps
+		case 2:
+			return x.ms
+		}
+	}
+	return o.Owner.H
 }
 
 func (x *ctx) entityMaterial(m *dxf.Mapper, e *dwg.EntityCommon) {
@@ -325,11 +353,29 @@ func (x *ctx) xdata(m *dxf.Mapper, o *dwg.Object) {
 		}
 		app := x.byName["APPID"][nameKey(rest[i].Value)]
 		if data := groupsToEED(rest[i+1:j], r2007, x.d.Text); len(data) > 0 { // size 0 would end the EED list
-			o.EED = append(o.EED, dwg.EED{App: dwg.Ref{Code: 5, H: app}, Data: data})
+			if _, mt := o.Body.(*dwg.MText); mt && app != 0 && app == x.byName["APPID"]["ACAD"] {
+				appendAppData(o, app, data)
+			} else {
+				o.EED = append(o.EED, dwg.EED{App: dwg.Ref{Code: 5, H: app}, Data: data})
+			}
 		}
 		i = j - 1
 	}
 	m.Seek(m.Pos() + len(rest))
+}
+
+// MTEXT can contribute both folded column data and ordinary xdata for ACAD.
+// DWG stores the two parts in one EED entry for that application.
+func appendAppData(o *dwg.Object, app uint64, data []byte) {
+	if app != 0 {
+		for i := range o.EED {
+			if o.EED[i].App.H == app {
+				o.EED[i].Data = append(o.EED[i].Data, data...)
+				return
+			}
+		}
+	}
+	o.EED = append(o.EED, dwg.EED{App: dwg.Ref{Code: 5, H: app}, Data: data})
 }
 
 // foldedApps are xdata applications DXF does not carry as xdata: AcDbAttr is folded into
@@ -366,5 +412,11 @@ func dropACADBlocks(gs []dxf.Group) []dxf.Group {
 // xdicOmitted reports whether an object's extension dictionary is left out of the DXF
 // (ODA's omission rules, see eODAOmits).
 func (x *ctx) xdicOmitted(o *dwg.Object) bool {
-	return !o.XDicMiss && o.XDic.H != 0 && eODAOmits(x, o.XDic.H)
+	if o.XDicMiss || o.XDic.H == 0 {
+		return false
+	}
+	// An entity cannot be an extension dictionary. Keep the entity itself
+	// when a damaged drawing points at its handle from this field.
+	target := x.d.ByHandle[o.XDic.H]
+	return (target != nil && target.IsEntity) || eODAOmits(x, o.XDic.H)
 }

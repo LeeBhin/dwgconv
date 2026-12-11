@@ -81,6 +81,18 @@ func (m *Mapper) Str(code int, v *string) {
 	}
 }
 
+// DrawingText keeps the CAD text control sequences in the string. In older
+// DWGs an inline font can use a different character set from the drawing.
+// Replacing an explicit Unicode escape with drawing-codepage bytes can
+// change the glyph when AutoCAD applies that font.
+func (m *Mapper) DrawingText(code int, v *string) {
+	if m.Reading() {
+		m.Str(code, v)
+		return
+	}
+	m.w.raw(code, *v)
+}
+
 // StrOpt writes only when v is not empty.
 func (m *Mapper) StrOpt(code int, v *string) {
 	if !m.Reading() && *v == "" {

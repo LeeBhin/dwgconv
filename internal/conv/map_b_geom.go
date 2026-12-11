@@ -155,12 +155,7 @@ func splineFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Spline) {
 	// splines defined by fit points and sets periodic on closed splines.
 	var flags int16
 	if !m.Reading() {
-		if b.Closed || (fit && b.Flags1&4 != 0) {
-			flags |= 1 | 2
-		}
-		if b.Periodic {
-			flags |= 2
-		}
+		flags = splineFormFlags(b, fit, x.d.Version.R2013)
 		if b.Rational {
 			flags |= 4
 		}
@@ -171,12 +166,6 @@ func splineFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Spline) {
 		}
 		if b.Degree == 1 {
 			flags |= 16
-		}
-		if fit || (x.d.Version.R2013 && b.Flags1&1 != 0) {
-			flags |= 1024
-			if b.KnotParam >= 0 && b.KnotParam <= 2 {
-				flags |= 32 << b.KnotParam
-			}
 		}
 	} else {
 		var n [3]float64
@@ -200,11 +189,7 @@ func splineFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Spline) {
 		m.Point3Def(13, &b.EndTangent, [3]float64{})
 	}
 	if m.Reading() {
-		b.Closed, b.Periodic, b.Rational = flags&1 != 0, flags&2 != 0, flags&4 != 0
-		// ODA reports closed splines as periodic; R2013+ files store periodic=false for them.
-		if b.Closed && x.d.Version.R2013 {
-			b.Periodic = false
-		}
+		b.Rational = flags&4 != 0
 		b.Knots = make([]float64, nk)
 		b.CtrlPts = make([][3]float64, nc)
 		b.FitPts = make([][3]float64, nf)
@@ -227,35 +212,11 @@ func splineFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Spline) {
 	if m.Reading() {
 		// The DWG fit layout keeps only the fit data; ODA's computed control points are dropped.
 		b.Weighted = len(b.Weights) > 0
-		b.Scenario, b.Flags1, b.KnotParam = 1, 0, 0
-		if x.d.Version.R2013 {
-			b.KnotParam = 15
-			if flags&1024 != 0 {
-				b.Flags1 = 1
-				switch {
-				case flags&128 != 0:
-					b.KnotParam = 2
-				case flags&64 != 0:
-					b.KnotParam = 1
-				case flags&32 != 0:
-					b.KnotParam = 0
-				}
-			}
-		}
+		readSplineForm(m.Record(), b, flags, fit, x.d.Version.R2013)
 		if fit {
 			b.Knots, b.CtrlPts, b.Weights, b.Weighted = nil, nil, nil, false
 			b.KnotTol, b.CtrlTol = 0, 0
-			b.Rational, b.Closed, b.Periodic = false, false, false
-			b.Scenario = 2
-			if x.d.Version.R2013 {
-				b.Scenario, b.Flags1 = 1, 9
-				if b.KnotParam == 15 {
-					b.KnotParam = 0
-				}
-				if flags&1 != 0 {
-					b.Flags1 |= 4
-				}
-			}
+			b.Rational = false
 		}
 	}
 }

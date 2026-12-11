@@ -12,12 +12,12 @@ import (
 
 func init() {
 	register("ATTRIB", 0x02, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Attrib) {
-		textFields(m, x, &b.TextCommon, "AcDbText")
+		textFields(m, x, &b.TextCommon, true)
 		m.Subclass("AcDbAttribute")
 		attribFields(m, x, o, &b.AttribCommon)
 	})
 	register("ATTDEF", 0x03, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Attdef) {
-		textFields(m, x, &b.TextCommon, "AcDbText")
+		textFields(m, x, &b.TextCommon, true)
 		m.Subclass("AcDbAttributeDefinition")
 		m.Str(3, &b.Prompt)
 		attribFields(m, x, o, &b.AttribCommon)
@@ -25,14 +25,15 @@ func init() {
 	register("BLOCK", 0x04, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Block) {
 		m.Subclass("AcDbBlockBegin")
 		hdr := &dwg.BlockHeader{}
-		if h, ok := x.d.ByHandle[o.Owner.H]; ok {
+		owner := x.entityOwner(o)
+		if h, ok := x.d.ByHandle[owner]; ok {
 			if bh, ok := h.Body.(*dwg.BlockHeader); ok {
 				hdr = bh
 			}
 		}
 		// the record's DXF name (numbered anonymous names come from the block table position, as
 		// ODA writes them); the BLOCK entity's own stored name can carry a stale number ("*D4")
-		name := x.names[o.Owner.H]
+		name := x.names[owner]
 		if name == "" {
 			name = b.Name
 		}
@@ -43,13 +44,16 @@ func init() {
 			name = ""
 		}
 		m.Str(2, &name)
-		flags := blockFlags(x, hdr)
+		flags := blockFlags(hdr)
 		m.Int16(70, &flags)
 		base := hdr.BasePoint
 		m.Point3(10, &base)
 		m.Str(3, &name)
 		path := hdr.XrefPath
 		m.Str(1, &path)
+		if m.Reading() || hdr.Description != "" {
+			m.Str(4, &hdr.Description)
+		}
 		if m.Reading() {
 			b.Name = name
 			// The BLOCK_RECORD owner carries these values in DWG; the record keeps the unnumbered
@@ -125,7 +129,7 @@ func init() {
 		m.Subclass("AcDbFcf")
 		x.NameRef(m, 3, &b.DimStyle, "DIMSTYLE", 5)
 		m.Point3(10, &b.Insertion)
-		m.Str(1, &b.Value)
+		m.DrawingText(1, &b.Value)
 		m.Extrusion(&b.Extrusion)
 		m.Point3(11, &b.XDir)
 	})
@@ -194,20 +198,11 @@ func attrLockToEED(x *ctx, o *dwg.Object, lock bool) {
 	o.EED = append(o.EED, dwg.EED{App: dwg.Ref{Code: 5, H: app}, Data: data})
 }
 
-// BLOCK group 70 marks a block as having variable attributes when its
-// header enables them and the block contains a non-constant ATTDEF.
-func blockFlags(x *ctx, h *dwg.BlockHeader) int16 {
-	attribs := false
-	for _, e := range h.Entities {
-		if eo := x.d.ByHandle[e.H]; eo != nil {
-			if ad, ok := eo.Body.(*dwg.Attdef); ok && ad.Flags&2 == 0 {
-				attribs = true
-				break
-			}
-		}
-	}
+// CAD retains the block header's attribute flag after definitions have been
+// removed. Report the stored flag even for a block containing only linework.
+func blockFlags(h *dwg.BlockHeader) int16 {
 	var f int16
-	for i, b := range []bool{h.Anonymous, h.HasAttribs && attribs, h.IsXref, h.XrefOverlaid, h.Xdep, h.Loaded} {
+	for i, b := range []bool{h.Anonymous, h.HasAttribs, h.IsXref, h.XrefOverlaid, h.Xdep, h.Loaded} {
 		if b {
 			f |= 1 << i
 		}
@@ -296,10 +291,48 @@ func mtextFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.MText) {
 			addACADBlock(x, o, "ACAD_MTEXT_COLUMN_INFO", gs)
 		}
 	}
-	b.NotAnnotative, b.AVersion, b.ADefault = true, 4, true
+	b.NotAnnotative = !x.d.Version.R2018 || !mtextAnnotativeRecord(m.Record())
+	if !b.NotAnnotative {
+		return // annotation scales own the per-scale insertion and layout data
+	}
+	b.AVersion, b.ADefault = 4, true
 	b.AAttachment = int32(b.Attachment)
 	b.AXAxis, b.AInsertion = b.XAxis, b.Insertion
 	b.ARectWidth, b.ARectHeight = b.RectWidth, b.RectHeight
+}
+
+const mtextAnnotationGroup = "{DWGCONV_MTEXT_ANNOTATION"
+
+// AcadAnnotative xdata stores a format version and the enabled flag inside AnnotativeData.
+func annotativeData(gs []dxf.Group) bool {
+	return len(gs) >= 5 && gs[0].Code == 1000 && strings.EqualFold(gs[0].Value, "AnnotativeData") &&
+		gs[1] == (dxf.Group{Code: 1002, Value: "{"}) && gs[2].Code == 1070 &&
+		gs[3].Code == 1070 && gs[3].Int()&1 != 0 && gs[4] == (dxf.Group{Code: 1002, Value: "}"})
+}
+
+func mtextAnnotativeRecord(r *dxf.Record) bool {
+	annotative := false
+	for i, g := range r.Groups {
+		switch {
+		case g.Code == 102 && g.Value == mtextAnnotationGroup:
+			if i+2 < len(r.Groups) && r.Groups[i+1].Code == 290 && r.Groups[i+2] == (dxf.Group{Code: 102, Value: "}"}) {
+				return r.Groups[i+1].Int() != 0
+			}
+		case g.Code == 1001 && strings.EqualFold(g.Value, "AcadAnnotative"):
+			annotative = annotativeData(r.Groups[i+1:])
+		}
+	}
+	return annotative
+}
+
+func (x *ctx) mtextAnnotativeXData(o *dwg.Object) bool {
+	for _, e := range o.EED {
+		if strings.EqualFold(x.names[e.App.H], "AcadAnnotative") {
+			gs, ok := eedToGroups(e.Data, x.d.Version.R2007, x.d.Text)
+			return ok && annotativeData(gs)
+		}
+	}
+	return false
 }
 
 type mtextCols struct {
@@ -417,13 +450,7 @@ func addACADBlock(x *ctx, o *dwg.Object, name string, inner []dxf.Group) {
 	gs := append([]dxf.Group{{Code: 1000, Value: name + "_BEGIN"}}, inner...)
 	gs = append(gs, dxf.Group{Code: 1000, Value: name + "_END"})
 	data := groupsToEED(gs, x.d.Version.R2007, x.d.Text)
-	for i, e := range o.EED {
-		if e.App.H == app {
-			o.EED[i].Data = append(append([]byte(nil), e.Data...), data...)
-			return
-		}
-	}
-	o.EED = append(o.EED, dwg.EED{App: dwg.Ref{Code: 5, H: app}, Data: data})
+	appendAppData(o, app, data)
 }
 
 func g70(v int) dxf.Group     { return dxf.Group{Code: 1070, Value: strconv.Itoa(v)} }
@@ -438,8 +465,8 @@ func b2i(b bool) int {
 
 func bgFields(m *dxf.Mapper, b *dwg.MText) {
 	m.Int32(90, &b.BgFlags)
-	if b.BgFlags&1 != 0 {
-		m.Int16(63, &b.BgColor.Index)
+	if b.BgFlags&(1|0x10) != 0 {
+		eCMC(m, 63, &b.BgColor)
 		m.Float(45, &b.BgScale)
 		m.Int32(441, &b.BgTransp)
 	}
@@ -456,10 +483,10 @@ func mtextValue(m *dxf.Mapper, v *string) {
 				i += sz
 			}
 			piece := s[:i]
-			m.Str(3, &piece)
+			m.DrawingText(3, &piece)
 			s = s[i:]
 		}
-		m.Str(1, &s)
+		m.DrawingText(1, &s)
 		return
 	}
 	var sb strings.Builder

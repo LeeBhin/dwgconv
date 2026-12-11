@@ -1,6 +1,7 @@
 package conv
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"os"
@@ -100,9 +101,6 @@ func FromDXF(f *dxf.File, version string) (dwgData []byte, warnings []string, er
 		if o.Type == 0 {
 			warn = append(warn, r.Type+"(type)")
 			return nil
-		}
-		if thumbnail := x.thumbnails[o.Handle]; d.Version.R2013 && len(thumbnail) != 0 {
-			o.Thumbnail, o.HasDS = thumbnail, true
 		}
 		d.Add(o)
 		return o
@@ -223,6 +221,9 @@ func FromDXF(f *dxf.File, version string) (dwgData []byte, warnings []string, er
 			if i == 0 {
 				x.hdr.Vars.DictNamedObjects = dwg.Ref{Code: 3, H: o.Handle}
 				if dict, ok := o.Body.(*dwg.Dictionary); ok {
+					if err := x.importFileDependencies(r); err != nil {
+						return nil, nil, err
+					}
 					for k, name := range dict.Names {
 						if fld, ok := rootDictEntries[name]; ok {
 							hv.FieldByName(fld).Set(reflect.ValueOf(dwg.Ref{Code: 5, H: dict.Items[k].H}))
@@ -237,6 +238,7 @@ func FromDXF(f *dxf.File, version string) (dwgData []byte, warnings []string, er
 	}
 	x.restoreTableStyleMaps()
 	x.finishBlockHeaders()
+	x.restoreDuplicateBlockNames()
 	fixNullRefs(reflect.ValueOf(&x.hdr.Vars)) // header handles: no code-0 null references either
 	x.markSavedByObjectVersion()
 	// dictionary entries pointing to objects the DXF did not carry are dropped (AUDIT erases them)
@@ -252,6 +254,9 @@ func FromDXF(f *dxf.File, version string) (dwgData []byte, warnings []string, er
 		}
 	}
 	for _, o := range d.Objects {
+		if record, ok := o.Body.(symbolTableRecord); ok {
+			x.restoreTableXref(record.SymbolTableEntry())
+		}
 		if bh, ok := o.Body.(*dwg.BlockHeader); ok {
 			bh.InsertCounts = bh.InsertCounts[:0] // one non-zero byte per insert (as AutoCAD writes)
 			for range bh.Inserts {
@@ -283,6 +288,29 @@ func FromDXF(f *dxf.File, version string) (dwgData []byte, warnings []string, er
 	}
 	dwgData, err = x.encodeFile(headerString(f, "$LASTSAVEDBY"), preview)
 	return dwgData, warnings, err
+}
+
+// DXF names a dependent symbol as xref|symbol. DWG also needs a pointer
+// to the external block. Resolve it after all BLOCK definitions are available.
+func (x *ctx) restoreTableXref(entry *dwg.TableEntry) {
+	if !entry.Xdep {
+		return
+	}
+	name := entry.Name
+	for {
+		i := strings.LastIndexByte(name, '|')
+		if i < 0 {
+			return
+		}
+		name = name[:i]
+		h := x.byName["BLOCK_RECORD"][nameKey(name)]
+		if o := x.d.ByHandle[h]; o != nil {
+			if b, ok := o.Body.(*dwg.BlockHeader); ok && (b.IsXref || b.XrefOverlaid) {
+				entry.XrefBlock = dwg.Ref{Code: 5, H: h}
+				return
+			}
+		}
+	}
 }
 
 func headerString(f *dxf.File, name string) string {
@@ -347,6 +375,13 @@ func (x *ctx) registerNames(f *dxf.File) {
 					h = r.Handle(105)
 				}
 				if name, ok := r.Value(2); ok && h != 0 {
+					if table == "STYLE" {
+						flags, _ := r.Value(70)
+						if (dxf.Group{Value: flags}).Int()&1 != 0 {
+							x.names[h] = name
+							continue
+						}
+					}
 					x.addName(table, name, h)
 				}
 			}
@@ -363,6 +398,26 @@ func (x *ctx) registerNames(f *dxf.File) {
 				if name, ok := r.Value(2); ok {
 					x.addName("MLINESTYLE", name, r.Handle(5))
 				}
+			}
+		}
+	}
+}
+
+// Standard names continue to resolve INSERTs while the BLOCKS section loads.
+func (x *ctx) restoreDuplicateBlockNames() {
+	for h, original := range x.originalBlockNames {
+		record := x.d.ByHandle[h]
+		if record == nil {
+			continue
+		}
+		b, ok := record.Body.(*dwg.BlockHeader)
+		if !ok || b.Name != x.names[h] {
+			continue
+		}
+		b.Name = original
+		if begin := x.d.ByHandle[b.Block.H]; begin != nil {
+			if block, ok := begin.Body.(*dwg.Block); ok && block.Name == x.names[h] {
+				block.Name = original
 			}
 		}
 	}
@@ -506,6 +561,22 @@ func (x *ctx) encodeFile(lastSavedBy string, preview *dwg.Preview) ([]byte, erro
 	}
 	list := []sec{
 		{"", 0x7400, 2, nil},
+	}
+	if x.fileDependencies != nil {
+		list = append(list, sec{"AcDb:FileDepList", int32(max(0x80, (len(x.fileDependencies)+127)&^127)), 1, x.fileDependencies})
+	}
+	var project []byte
+	for _, o := range d.Objects {
+		if p, ok := o.Body.(*dwg.VBAProject); ok {
+			data := p.SectionBytes()
+			if project != nil && !bytes.Equal(project, data) {
+				return nil, fmt.Errorf("VBA_PROJECT %X: drawing contains different projects for a single section", o.Handle)
+			}
+			project = data
+		}
+	}
+	if project != nil {
+		list = append(list, sec{"AcDb:VBAProject", int32(max(0x400, (len(project)+0x7f)&^0x7f)), 1, project})
 	}
 	if v.R2013 {
 		// solids keep their SAB in the AcDs data store from R2013 on

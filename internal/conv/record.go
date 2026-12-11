@@ -2,10 +2,72 @@ package conv
 
 import (
 	"reflect"
+	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/LeeBhin/dwgconv/internal/dwg"
 	"github.com/LeeBhin/dwgconv/internal/dxf"
 )
+
+const nullTextStyleGroup = "{DWGCONV_NULL_TEXT_STYLE"
+const duplicateLayerGroup = "{DWGCONV_LAYER_NAME"
+const duplicateStyleGroup = "{DWGCONV_STYLE_NAME"
+const shapeTextStyleGroup = "{DWGCONV_TEXT_SHAPE_STYLE"
+const duplicateBlockGroup = "{DWGCONV_BLOCK_NAME"
+const noDataStoreFlagGroup = "{DWGCONV_NO_ACDS_FLAG"
+
+func integerGroup(groups []dxf.Group, marker string, codes ...int) []int64 {
+	i := slices.Index(groups, dxf.Group{Code: 102, Value: marker})
+	end := i + 1 + len(codes)
+	if i < 0 || end >= len(groups) || groups[end] != (dxf.Group{Code: 102, Value: "}"}) {
+		return nil
+	}
+	values := make([]int64, len(codes))
+	for j, code := range codes {
+		g := groups[i+1+j]
+		v, err := strconv.ParseInt(strings.TrimSpace(g.Value), 10, 32)
+		if g.Code != code || err != nil {
+			return nil
+		}
+		values[j] = v
+	}
+	return values
+}
+
+func storedSymbolName(r *dxf.Record, group, name string) string {
+	i := slices.Index(r.Groups, dxf.Group{Code: 102, Value: group})
+	if i >= 0 && i+3 < len(r.Groups) && r.Groups[i+1] == (dxf.Group{Code: 300, Value: name}) && r.Groups[i+2].Code == 301 && r.Groups[i+3] == (dxf.Group{Code: 102, Value: "}"}) {
+		return r.Groups[i+2].Value
+	}
+	return name
+}
+
+func hasStoredData(o *dwg.Object) bool {
+	if len(o.Thumbnail) > 0 {
+		return true
+	}
+	b, ok := o.Body.(*dwg.Acis)
+	return ok && !b.Empty && b.Version == 2 && len(b.Data.File) > 0
+}
+
+func entityTextStyle(body dwg.Body) *dwg.Ref {
+	switch b := body.(type) {
+	case *dwg.Text:
+		return &b.Style
+	case *dwg.Attrib:
+		return &b.Style
+	case *dwg.Attdef:
+		return &b.Style
+	case *dwg.MText:
+		return &b.Style
+	}
+	return nil
+}
+
+type symbolTableRecord interface {
+	SymbolTableEntry() *dwg.TableEntry
+}
 
 // exportRecord writes one entity or object record (0, 5, common groups, fields, xdata).
 func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
@@ -23,10 +85,78 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 		mp.preHandle(m, x, o)
 	}
 	w.Handle(mp.handleCode, o.Handle)
-	if _, ok := o.Body.(*dwg.ProxyObject); ok {
+	var nativeName, group string
+	switch b := o.Body.(type) {
+	case *dwg.Style:
+		if !b.IsShapeFile {
+			nativeName, group = b.Name, duplicateStyleGroup
+		}
+	case *dwg.Layer:
+		nativeName, group = b.Name, duplicateLayerGroup
+	case *dwg.BlockHeader:
+		if !strings.HasPrefix(b.Name, "*") {
+			nativeName, group = b.Name, duplicateBlockGroup
+		}
+	}
+	if alias, ok := x.names[o.Handle]; group != "" && ok && alias != nativeName {
+		w.Str(102, group)
+		w.Str(300, alias)
+		w.Str(301, nativeName)
+		w.Str(102, "}")
+	}
+	if x.d.Version.R2013 && !o.HasDS && hasStoredData(o) {
+		w.Str(102, noDataStoreFlagGroup)
+		w.Str(102, "}")
+	}
+	if layout, ok := o.Body.(*dwg.Layout); ok {
+		x.exportLayoutViewports(w, layout)
+	}
+	if b, ok := o.Body.(*dwg.Acis); ok && x.d.Version.R2013 && b.Version == 2 {
+		x.exportModelerDisplay(w, o, b)
+	}
+	if b, ok := o.Body.(*dwg.Table); ok && x.d.Version.R2010 && x.d.File != nil {
+		x.exportTableContent(w, o, b)
+	}
+	if b, ok := o.Body.(*dwg.Spline); ok {
+		writeSplineForm(w, b, x.d.Version.R2013)
+	}
+	if b, ok := o.Body.(*dwg.Ole2Frame); ok && b.Mode != 0 {
+		w.Str(102, oleModeGroup)
+		w.Int(90, int64(b.Mode))
+		w.Str(102, "}")
+	}
+	if !o.IsEntity && x.hdr != nil && x.d.File != nil && o.Handle == x.hdr.Vars.DictNamedObjects.H {
+		x.exportFileDependencies(w)
+	}
+	if style := entityTextStyle(o.Body); style != nil {
+		if style.H == 0 {
+			// An absent DXF group 7 normally resolves to Standard.
+			w.Str(102, nullTextStyleGroup)
+			w.Str(102, "}")
+		} else if record := x.d.ByHandle[style.H]; record != nil {
+			// A shape-file style has no DXF text style name. Some DWGs still use
+			// it for text, even alongside a regular style of the same name.
+			if shape, ok := record.Body.(*dwg.Style); ok && shape.IsShapeFile {
+				w.Str(102, shapeTextStyleGroup)
+				w.Str(300, shape.Name)
+				w.Handle(340, style.H)
+				w.Str(102, "}")
+			}
+		}
+	}
+	if b, ok := o.Body.(*dwg.MText); ok && x.d.Version.R2018 && !b.NotAnnotative != x.mtextAnnotativeXData(o) {
+		// Some original DWGs have a native annotation flag that differs from their xdata.
+		w.Str(102, mtextAnnotationGroup)
+		w.Int(290, int64(b2i(!b.NotAnnotative)))
+		w.Str(102, "}")
+	}
+	if proxy, ok := o.Body.(*dwg.ProxyObject); ok {
 		// A fixed proxy can describe the same class and drawing version as a
 		// class instance exported as a proxy. Keep its physical DWG type.
 		w.Str(102, nativeProxyGroup)
+		if proxy.ClassName != "" {
+			w.Str(1, proxy.ClassName)
+		}
 		w.Str(102, "}")
 	}
 	if shape, ok := o.Body.(*dwg.Shape); ok {
@@ -35,6 +165,11 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 		w.Str(102, "{DWGCONV_SHAPE")
 		w.Int(70, int64(shape.ShapeNo))
 		w.Handle(340, shape.ShapeFile.H)
+		w.Str(102, "}")
+	}
+	if proxy, ok := o.Body.(*dwg.ProxyEntity); ok && proxy.ClassName != "" {
+		w.Str(102, nativeProxyEntityGroup)
+		w.Str(1, proxy.ClassName)
 		w.Str(102, "}")
 	}
 	if o.IsEntity {
@@ -46,6 +181,27 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 	mp.fields(m, x, o, o.Body)
 	x.xdata(m, o)
 	return true
+}
+
+func (x *ctx) restoreTextStyle(r *dxf.Record, style *dwg.Ref) {
+	name, explicit := r.Value(7)
+	if !explicit {
+		if slices.Contains(r.Groups, dxf.Group{Code: 102, Value: nullTextStyleGroup}) {
+			*style = dwg.Ref{Code: 5}
+		}
+		return
+	}
+	i := slices.Index(r.Groups, dxf.Group{Code: 102, Value: shapeTextStyleGroup})
+	if i < 0 || i+3 >= len(r.Groups) || r.Groups[i+1] != (dxf.Group{Code: 300, Value: name}) ||
+		r.Groups[i+2].Code != 340 || r.Groups[i+3] != (dxf.Group{Code: 102, Value: "}"}) {
+		return
+	}
+	h := r.Groups[i+2].Handle()
+	if record := x.d.ByHandle[h]; record != nil {
+		if shape, ok := record.Body.(*dwg.Style); ok && shape.IsShapeFile && shape.Name == name {
+			*style = dwg.Ref{Code: 5, H: h}
+		}
+	}
 }
 
 // importRecord builds an object from a DXF record using the registered mapping for its type.
@@ -87,16 +243,21 @@ func (x *ctx) importRecord(r *dxf.Record, entity bool) *dwg.Object {
 		o.Owner = dwg.Ref{Code: 4, H: owner}
 	}
 	mp.fields(m, x, o, o.Body)
-	x.xdata(m, o)
-	// table records keep a null external-reference block handle as a hard pointer (code 5)
-	if f := reflect.ValueOf(o.Body).Elem().FieldByName("XrefBlock"); f.IsValid() {
-		if r := f.Interface().(dwg.Ref); r.H == 0 {
-			f.Set(reflect.ValueOf(dwg.Ref{Code: 5}))
-		}
+	if b, ok := o.Body.(*dwg.Table); ok && x.d.Version.R2010 {
+		x.restoreTableContent(r, o, b)
 	}
+	x.xdata(m, o)
+	if style := entityTextStyle(o.Body); style != nil {
+		x.restoreTextStyle(r, style)
+	}
+
 	// table records written by AutoCAD carry the "referenced" bit (64); DXF does not, so set it
-	if f := reflect.ValueOf(o.Body).Elem().FieldByName("Flag64"); f.IsValid() && f.Kind() == reflect.Bool {
-		f.SetBool(true)
+	if record, ok := o.Body.(symbolTableRecord); ok {
+		record.SymbolTableEntry().Flag64 = true
+	}
+	if x.d.Version.R2013 {
+		o.Thumbnail = x.thumbnails[o.Handle]
+		o.HasDS = hasStoredData(o) && !slices.Contains(r.Groups, dxf.Group{Code: 102, Value: noDataStoreFlagGroup})
 	}
 	fixNullRefs(reflect.ValueOf(o.Body))
 	if _, ok := o.Body.(*dwg.BlockHeader); ok {

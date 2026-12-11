@@ -321,6 +321,9 @@ type FileDep struct {
 func (f *FileDepList) code(c *bcodec, wide bool) {
 	n := c.Count(len(f.Features), 4)
 	if !c.w {
+		if n < 0 || n > (len(c.buf)-c.p)/4 {
+			panic(fmt.Errorf("invalid file dependency feature count %d", n))
+		}
 		f.Features = make([]string, n)
 	}
 	for i := range f.Features {
@@ -328,6 +331,9 @@ func (f *FileDepList) code(c *bcodec, wide bool) {
 	}
 	n = c.Count(len(f.Files), 4)
 	if !c.w {
+		if n < 0 || n > (len(c.buf)-c.p)/34 {
+			panic(fmt.Errorf("invalid file dependency entry count %d", n))
+		}
 		f.Files = make([]FileDep, n)
 	}
 	for i := range f.Files {

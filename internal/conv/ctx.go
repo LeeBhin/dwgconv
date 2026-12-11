@@ -26,8 +26,10 @@ type ctx struct {
 	// measurement is $MEASUREMENT (stored in AcDb:Template, not the header).
 	measurement int16
 	// outVersion is the DWG version being written (import only).
-	outVersion string
-	importErr  error
+	outVersion         string
+	importErr          error
+	fileDependencies   []byte
+	originalBlockNames map[uint64]string // original DWG names of aliased block records during import
 	// omitted is the set of objects ODA leaves out of the DXF (computed lazily, see eODAOmits).
 	omitted map[uint64]bool
 	// blockOwner maps entities (and BLOCK/ENDBLK) to the block record listing them.
@@ -43,6 +45,12 @@ type ctx struct {
 func newCtx(d *dwg.Document) *ctx {
 	x := &ctx{d: d, names: map[uint64]string{}, byName: map[string]map[string]uint64{}}
 	for _, o := range d.Objects {
+		if style, ok := o.Body.(*dwg.Style); ok && style.IsShapeFile {
+			// Shape files use STYLE handles too, but their stored name is not a
+			// text style. Some producers store "STANDARD" in both records.
+			x.names[o.Handle] = style.Name
+			continue
+		}
 		if material, ok := o.Body.(*dwg.Material); ok {
 			x.addName("MATERIAL", material.Name, o.Handle)
 			continue
@@ -69,6 +77,7 @@ func newCtx(d *dwg.Document) *ctx {
 		}
 	}
 	x.numberBlockNames()
+	x.disambiguateSymbolNames()
 	if x.ps != 0 {
 		x.byName["BLOCK_RECORD"]["*PAPER_SPACE"] = x.ps // several records share the name; the active one wins
 	}
@@ -107,6 +116,54 @@ func (x *ctx) addName(table, name string, h uint64) {
 
 // nameKey is the lookup key of a table record name: case-insensitive, \U+XXXX escapes resolved.
 func nameKey(name string) string { return strings.ToUpper(dxf.UnescapeU(name)) }
+
+// DWG uses handles for layer, block and text style references. DXF uses names. Keep the
+// first table entry under its original name (especially layer 0) and give
+// later duplicates an unambiguous name throughout the DXF.
+func (x *ctx) disambiguateSymbolNames() {
+	for _, o := range x.d.Objects {
+		var table, prefix string
+		switch o.Type {
+		case 0x30:
+			table, prefix = "BLOCK_RECORD", "DWGCONV_BLOCK_"
+		case 0x32:
+			table, prefix = "LAYER", "DWGCONV_LAYER_"
+		case 0x34:
+			table, prefix = "STYLE", "DWGCONV_STYLE_"
+		default:
+			continue
+		}
+		first := make(map[string]uint64)
+		for _, r := range controlEntries(o) {
+			record := x.d.ByHandle[r.H]
+			if record == nil || record.Type != o.Type+1 {
+				continue
+			}
+			if style, ok := record.Body.(*dwg.Style); ok && style.IsShapeFile {
+				continue
+			}
+			name, ok := entryName(record)
+			if !ok || name == "" || x.names[r.H] != name {
+				continue
+			}
+			// numberBlockNames already assigned the anonymous and paper space names.
+			if table == "BLOCK_RECORD" && strings.HasPrefix(name, "*") {
+				continue
+			}
+			key := nameKey(name)
+			if h := first[key]; h == 0 || h == r.H {
+				first[key] = r.H
+				x.byName[table][key] = r.H
+				continue
+			}
+			alias := fmt.Sprintf("%s%s%X", name[:strings.LastIndexByte(name, '|')+1], prefix, r.H)
+			for x.byName[table][nameKey(alias)] != 0 {
+				alias += "_"
+			}
+			x.addName(table, alias, r.H)
+		}
+	}
+}
 
 // entryName reads the exported Name field of a table record body.
 func entryName(o *dwg.Object) (string, bool) {

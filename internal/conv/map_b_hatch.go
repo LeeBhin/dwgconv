@@ -19,20 +19,7 @@ func hatchFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Hatch) {
 	m.Point3(210, &b.Extrusion)
 	m.Str(2, &b.Name)
 	m.Bool(70, &b.SolidFill)
-	// ODA writes 71=0 for an associative hatch without any boundary objects.
-	assoc := b.Associative
-	if !m.Reading() && assoc {
-		assoc = false
-		for _, p := range b.Paths {
-			if len(p.Boundary) > 0 {
-				assoc = true
-			}
-		}
-	}
-	m.Bool(71, &assoc)
-	if m.Reading() {
-		b.Associative = assoc
-	}
+	m.Bool(71, &b.Associative)
 	np := m.Count(91, len(b.Paths))
 	if m.Reading() {
 		b.Elevation = elev[2]
@@ -116,9 +103,10 @@ func hatchFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Hatch) {
 	for i := range b.Seeds {
 		m.Point2(10, &b.Seeds[i])
 	}
-	// ODA writes the gradient groups only for a gradient fill or a non-zero tint (observed);
-	// stored gradient colors of a plain hatch are otherwise dropped.
-	if (!m.Reading() && (b.IsGradient != 0 || b.GradTint != 0)) || (m.Reading() && m.Has(450)) {
+	// A solid or patterned hatch can retain gradient settings for later editing.
+	gradient := b.IsGradient != 0 || b.GradReserved != 0 || b.GradAngle != 0 || b.GradShift != 0 ||
+		b.GradSingle != 0 || b.GradTint != 0 || len(b.GradColors) != 0 || b.GradName != ""
+	if (!m.Reading() && gradient) || (m.Reading() && m.Has(450)) {
 		m.Int32(450, &b.IsGradient)
 		m.Int32(451, &b.GradReserved)
 		m.Float(460, &b.GradAngle) // radians in DXF as well

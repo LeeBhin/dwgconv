@@ -2,6 +2,7 @@ package dwg
 
 import (
 	"bytes"
+	"encoding/binary"
 
 	"github.com/LeeBhin/dwgconv/internal/bits"
 )
@@ -24,6 +25,7 @@ type AcisWire struct {
 	XAxis, YAxis [3]float64
 	ZAxis, Trans [3]float64
 	Scale        float64
+	ScaleYZ      [2]float64
 	HasRotation  bool
 	HasReflect   bool
 	HasShear     bool
@@ -34,7 +36,7 @@ func (w *AcisWire) code(c *codec) {
 	c.BL(&w.Selection)
 	c.BS(&w.Color)
 	c.BL(&w.AcisIndex)
-	n := c.BLCount(len(w.Points))
+	n := acisCount(c, len(w.Points), 6)
 	w.Points = Slice(c, w.Points, n)
 	for i := range w.Points {
 		c.BD3(&w.Points[i])
@@ -46,6 +48,9 @@ func (w *AcisWire) code(c *codec) {
 		c.BD3(&w.ZAxis)
 		c.BD3(&w.Trans)
 		c.BD(&w.Scale)
+		if c.R2013 {
+			c.BD2(&w.ScaleYZ)
+		}
 		c.B(&w.HasRotation)
 		c.B(&w.HasReflect)
 		c.B(&w.HasShear)
@@ -53,7 +58,7 @@ func (w *AcisWire) code(c *codec) {
 }
 
 func cWires(c *codec, ws []AcisWire) []AcisWire {
-	n := c.BLCount(len(ws))
+	n := acisCount(c, len(ws), 8)
 	ws = Slice(c, ws, n)
 	for i := range ws {
 		ws[i].code(c)
@@ -136,44 +141,141 @@ func (a *AcisData) SAT() []byte {
 	return out
 }
 
-// Acis is REGION / 3DSOLID / BODY (§20.4.41). Unverified: no samples contain these.
+// Acis is the modeler geometry of a REGION, 3DSOLID or BODY (§20.4.41).
 type Acis struct {
-	Empty           bool
-	Unknown         bool
-	Version         int16
-	Data            AcisData `conv:"derived"` // DXF carries the decoded SAT text, not the block split
-	Wireframe       bool
-	PointPresent    bool
-	Point           [3]float64
-	NumIsolines     int32
-	IsolinesPresent bool
-	Wires           []AcisWire
-	Silhouettes     []AcisSilhouette
-	Empty2          bool
-	Data2           AcisData
-	Unknown2007     int32
-	HistoryID       Ref // 350, R2007+
-	// R2013+: the SAB is in the AcDs section (Data.File is filled from it on load, see Document);
-	// the object keeps a revision GUID (DXF 2, mixed-endian bytes) between two undocumented values
-	// (ODA writes 0x40|n and 2).
-	GUID      [16]byte `conv:"derived"`
-	Flags2013 byte     `conv:"derived"`
-	Tail2013  byte     `conv:"derived"`
+	Empty, Unknown bool
+	Version        int16
+	Data           AcisData `conv:"derived"`
+
+	AcisDisplay
+	Data2       AcisData
+	Unknown2007 int32
+	HistoryID   Ref  // DXF 350
+	HasHistory  bool `conv:"derived"` // R2013+ can omit a null history reference
+
+	// From R2013 onward the SAB is in AcDs. The entity contains the revision,
+	// wireframe, material and visual style information.
+	HasRevision bool     `conv:"derived"`
+	GUID        [16]byte `conv:"derived"`
+}
+
+// AcisDisplay contains the modeler's display data which standard DXF omits.
+type AcisDisplay struct {
+	Wireframe, PointPresent bool
+	Point                   [3]float64
+	NumIsolines             int32
+	IsolinesPresent         bool
+	Wires                   []AcisWire
+	Silhouettes             []AcisSilhouette
+	Empty2                  bool
+	Materials, VisualStyles []ModelerReference
+}
+
+// ModelerReference associates a subentity identifier with a material or visual style.
+type ModelerReference struct {
+	Low, High int32
+	Handle    Ref
+}
+
+func acisCount(c *codec, length, minBits int) int {
+	n := c.BLCount(length)
+	if !c.w && (n < 0 || n > c.dat.Remaining()/minBits) {
+		panic(bits.ErrOverrun)
+	}
+	return n
+}
+
+func (b *AcisDisplay) wireframe(c *codec) {
+	c.B(&b.Wireframe)
+	if !b.Wireframe {
+		return
+	}
+	c.B(&b.PointPresent)
+	if b.PointPresent {
+		c.BD3(&b.Point)
+	}
+	c.BL(&b.NumIsolines)
+	c.B(&b.IsolinesPresent)
+	if !b.IsolinesPresent {
+		return
+	}
+	b.Wires = cWires(c, b.Wires)
+	n := acisCount(c, len(b.Silhouettes), 10)
+	b.Silhouettes = Slice(c, b.Silhouettes, n)
+	for i := range b.Silhouettes {
+		s := &b.Silhouettes[i]
+		c.BL(&s.VPID)
+		c.BD3(&s.Target)
+		c.BD3(&s.Dir)
+		c.BD3(&s.Up)
+		c.B(&s.Perspective)
+		if c.w && len(s.Wires) != 0 {
+			s.HasWires = true
+		}
+		c.B(&s.HasWires)
+		if s.HasWires {
+			s.Wires = cWires(c, s.Wires)
+		}
+	}
+}
+
+func modelerRefs(c *codec, refs []ModelerReference) []ModelerReference {
+	n := acisCount(c, len(refs), 4)
+	refs = Slice(c, refs, n)
+	for i := range refs {
+		c.BL(&refs[i].Low)
+		c.BL(&refs[i].High)
+	}
+	return refs
+}
+
+func (b *Acis) modeler2013(c *codec) {
+	// Earlier dwgconv writers used a 140-bit, fixed-width GUID encoding. Read
+	// those files and write the standard compressed fields on their next save.
+	if !c.w && c.dat.Remaining() == 140 {
+		r := *c.dat
+		if r.B() == 0 && r.B() == 1 {
+			tag := r.RC()
+			g := r.Raw(16)
+			if tag == 0x40|(g[0]&15) && r.BB() == 2 {
+				copy(b.GUID[:], g)
+				b.HasRevision = b.GUID != [16]byte{}
+				b.Empty2 = true
+				*c.dat = r
+				return
+			}
+		}
+	}
+	if !c.w && c.dat.Remaining() == 1 {
+		c.B(&b.Empty)
+		return
+	}
+	b.wireframe(c)
+	c.B(&b.Empty2)
+	b.Materials = modelerRefs(c, b.Materials)
+	c.B(&b.HasRevision)
+	// The first three UUID fields use DWG bitlong/bitshort compression.
+	le := binary.LittleEndian
+	major := int32(le.Uint32(b.GUID[:4]))
+	minor1 := int16(le.Uint16(b.GUID[4:6]))
+	minor2 := int16(le.Uint16(b.GUID[6:8]))
+	c.BL(&major)
+	c.BS(&minor1)
+	c.BS(&minor2)
+	tail := b.GUID[8:]
+	c.Raw(&tail, 8)
+	if !c.w {
+		le.PutUint32(b.GUID[:4], uint32(major))
+		le.PutUint16(b.GUID[4:6], uint16(minor1))
+		le.PutUint16(b.GUID[6:8], uint16(minor2))
+		copy(b.GUID[8:], tail)
+	}
+	b.VisualStyles = modelerRefs(c, b.VisualStyles)
 }
 
 func (b *Acis) data(c *codec, o *Object) {
 	if c.R2013 {
-		// ODA R2013/R2018 files, checked against 12 objects: B 0, B 1, RC 0x4?, 16 GUID bytes, BB 2.
-		c.B(&b.Empty)
-		if b.Empty {
-			return
-		}
-		c.B(&b.Unknown)
-		c.RC(&b.Flags2013)
-		g := b.GUID[:]
-		c.Raw(&g, 16)
-		copy(b.GUID[:], g)
-		c.BB(&b.Tail2013)
+		b.modeler2013(c)
 		return
 	}
 	c.B(&b.Empty)
@@ -187,66 +289,56 @@ func (b *Acis) data(c *codec, o *Object) {
 		// Wireframe block (§20.4.41). The wire/silhouette lists, the second "ACIS empty" bit and the
 		// R2007+ BL are nested in it: ODA writes nothing after "wireframe present" = 0, and AutoCAD
 		// rejects an object that has the empty bit with "isolines present" = 0.
-		c.B(&b.Wireframe)
-		if b.Wireframe {
-			c.B(&b.PointPresent)
-			if b.PointPresent {
-				c.BD3(&b.Point)
+		b.wireframe(c)
+		if b.Wireframe && b.IsolinesPresent {
+			if !c.w && c.dat.Remaining() == 0 {
+				return
 			}
-			c.BL(&b.NumIsolines)
-			c.B(&b.IsolinesPresent)
-			if b.IsolinesPresent {
-				b.Wires = cWires(c, b.Wires)
-				n := c.BLCount(len(b.Silhouettes))
-				b.Silhouettes = Slice(c, b.Silhouettes, n)
-				for i := range b.Silhouettes {
-					s := &b.Silhouettes[i]
-					c.BL(&s.VPID)
-					c.BD3(&s.Target)
-					c.BD3(&s.Dir)
-					c.BD3(&s.Up)
-					c.B(&s.Perspective)
-					if c.w && len(s.Wires) != 0 {
-						s.HasWires = true
-					}
-					c.B(&s.HasWires)
-					if s.HasWires {
-						s.Wires = cWires(c, s.Wires)
-					}
-				}
-				if !c.w && c.dat.Remaining() == 0 {
-					return
-				}
-				c.B(&b.Empty2)
-				if !b.Empty2 {
-					b.Data2.code(c, b.Version)
-				}
-				if c.R2007 && !(!c.w && c.dat.Remaining() == 0) {
-					c.BL(&b.Unknown2007)
-				}
+			c.B(&b.Empty2)
+			if !b.Empty2 {
+				b.Data2.code(c, b.Version)
+			}
+			if c.R2007 && (c.w || c.dat.Remaining() != 0) {
+				c.BL(&b.Unknown2007)
 			}
 		}
 	}
 }
 
 func (b *Acis) handles(c *codec, o *Object) {
-	if c.R2007 && o.Type == 0x26 { // 3DSOLID only: REGION and BODY have no history object
+	if c.R2013 {
+		for i := range b.Materials {
+			c.H(&b.Materials[i].Handle)
+		}
+		for i := range b.VisualStyles {
+			c.H(&b.VisualStyles[i].Handle)
+		}
+		if !c.w {
+			b.HasHistory = c.hdl.Remaining() >= 8
+		}
+		if b.HasHistory || b.HistoryID.H != 0 {
+			c.H(&b.HistoryID)
+		}
+		return
+	}
+	if c.R2007 && o.Type == 0x26 {
 		c.H(&b.HistoryID)
 	}
 }
 
 // ProxyEntity ACAD_PROXY_ENTITY (§20.4.90). The proxy data bits, string stream bits
-// and object handles are kept verbatim. Unverified: no samples contain proxies.
+// and object handles are kept verbatim.
 type ProxyEntity struct {
 	ClassID      int32 // 91
+	ClassName    string
 	DrawingFmt   int32 // 95, before R2018
 	Version      int32 // 71, R2018+
 	MaintVersion int32 // 97, R2018+
 	OrigDXF      bool  // 70
 	DataBits     []byte
 	NDataBits    int
-	StrBits      []byte `conv:"derived"` // R2007+ string stream bits; not in DXF
-	NStrBits     int    `conv:"derived"`
+	StrBits      []byte // R2007+ string stream bits, DXF 311
+	NStrBits     int    // DXF 162
 	Handles      []Ref
 }
 
@@ -266,6 +358,7 @@ func cRawBits(c *codec, r *bits.Reader, w *bits.Writer, data *[]byte, n *int) {
 
 func (b *ProxyEntity) data(c *codec, o *Object) {
 	c.BL(&b.ClassID)
+	proxyClassName(c, &b.ClassName)
 	if c.R2018 {
 		c.BL(&b.Version)
 		c.BL(&b.MaintVersion)

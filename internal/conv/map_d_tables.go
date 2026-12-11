@@ -181,7 +181,17 @@ func dLayer(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Layer) {
 	if !m.Reading() {
 		f70 = b.Flags&1 | (b.Flags&4)>>1 | (b.Flags&8)>>1
 	}
-	f70 = dRecord(m, &b.TableEntry, "AcDbLayerTableRecord", f70)
+	entry := b.TableEntry
+	if !m.Reading() {
+		if alias, ok := x.names[o.Handle]; ok {
+			entry.Name = alias
+		}
+	}
+	f70 = dRecord(m, &entry, "AcDbLayerTableRecord", f70)
+	if m.Reading() {
+		b.TableEntry = entry
+		b.Name = storedSymbolName(m.Record(), duplicateLayerGroup, entry.Name)
+	}
 	off := b.Flags&2 != 0
 	dColor(m, &b.Color, 62, off)
 	if m.Reading() {
@@ -363,17 +373,38 @@ func dLtypeText(area []byte, off int, wide bool, text dwg.TextCodec) string {
 }
 
 func dStyle(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Style) {
+	const shapeStyle = "{DWGCONV_SHAPE_STYLE"
 	var f int16
+	entry := b.TableEntry
+	if !m.Reading() && !b.IsShapeFile {
+		if alias, ok := x.names[o.Handle]; ok {
+			entry.Name = alias
+		}
+	}
 	if b.IsShapeFile {
 		f |= 1
+		if !m.Reading() && entry.Name != "" {
+			w := m.Writer()
+			w.Str(102, shapeStyle)
+			w.Str(1, entry.Name)
+			w.Str(102, "}")
+			entry.Name = ""
+		}
 	}
 	if b.Vertical {
 		f |= 4
 	}
-	f = dRecord(m, &b.TableEntry, "AcDbTextStyleTableRecord", f)
+	f = dRecord(m, &entry, "AcDbTextStyleTableRecord", f)
 	if m.Reading() {
+		b.TableEntry = entry
 		b.IsShapeFile = f&1 != 0
 		b.Vertical = f&4 != 0
+		if !b.IsShapeFile {
+			b.Name = storedSymbolName(m.Record(), duplicateStyleGroup, entry.Name)
+		}
+		if b.IsShapeFile && b.Name == "" {
+			b.Name = groupString(m.Record().Groups, shapeStyle)
+		}
 	}
 	m.Float(40, &b.FixedHeight)
 	m.Float(41, &b.WidthFactor)
@@ -396,6 +427,12 @@ func dBlockRecord(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.BlockHeader) {
 	m.Str(2, &name)
 	if m.Reading() {
 		b.Name = name
+		if original := storedSymbolName(m.Record(), duplicateBlockGroup, name); original != name {
+			if x.originalBlockNames == nil {
+				x.originalBlockNames = make(map[uint64]string)
+			}
+			x.originalBlockNames[o.Handle] = original
+		}
 	}
 	x.HandleRef(m, 340, &b.Layout, 5)
 	if !m.Reading() {

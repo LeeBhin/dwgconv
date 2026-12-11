@@ -12,6 +12,498 @@ import (
 	"github.com/LeeBhin/dwgconv/internal/dxf"
 )
 
+func fidelityRecord(t *testing.T, x *ctx, o *dwg.Object) *dxf.Record {
+	t.Helper()
+	var buf bytes.Buffer
+	w := dxf.NewWriter(&buf)
+	if !x.exportRecord(w, o) {
+		t.Fatalf("could not export %T", o.Body)
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	g := parseGroups(buf.String())
+	return &dxf.Record{Type: g[0].Value, Groups: g[1:]}
+}
+
+func TestBlockDescriptionIsEditable(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	h := &dwg.BlockHeader{TableEntry: dwg.TableEntry{Name: "Valve"}, Description: "Normally closed"}
+	d.Add(&dwg.Object{Type: 0x31, Handle: 10, Body: h})
+	x := newCtx(d)
+	r := fidelityRecord(t, x, &dwg.Object{Type: 4, Handle: 11, IsEntity: true, Owner: dwg.Ref{Code: 4, H: 10}, Ent: &dwg.EntityCommon{}, Body: &dwg.Block{Name: h.Name}})
+	if got, _ := r.Value(4); got != h.Description {
+		t.Fatalf("exported block description %q", got)
+	}
+	for i := range r.Groups {
+		if r.Groups[i].Code == 4 {
+			r.Groups[i].Value = "Normally open"
+		}
+	}
+	x.importRecord(r, true)
+	if h.Description != "Normally open" {
+		t.Fatalf("imported block description %q", h.Description)
+	}
+}
+
+func TestModernTableKeepsRichContentAndRespectsGridEdits(t *testing.T) {
+	d := dwg.NewDocument("AC1024", 30)
+	d.File = &container.File{Version: "AC1024"}
+	d.Classes.Classes = []dwg.Class{{Num: 500, DXFName: "ACAD_TABLE", ItemClass: 0x1F2}}
+	table := &dwg.Table{
+		Scale: [3]float64{1, 1, 1}, Extrusion: [3]float64{0, 0, 1}, HorDir: [3]float64{1, 0, 0},
+		Unknown38: 6, HasBreak: 1, Break: dwg.TableBreak{Options: 1, Spacing: 2},
+		Content: dwg.TableContent{
+			Columns: []dwg.TableColumn{{Name: "Parts", Width: 12}},
+			Rows: []dwg.ContentRow{{Height: 4, Cells: []dwg.ContentCell{{Contents: []dwg.CellContent{
+				{Type: 1, Value: dwg.TableValue{Flags: 6, DataType: 4, Str: "First"}},
+				{Type: 1, Value: dwg.TableValue{Flags: 6, DataType: 4, Str: "Second"}},
+			}}}}},
+		},
+	}
+	src := newCtx(d)
+	r := fidelityRecord(t, src, &dwg.Object{Type: 500, Handle: 20, IsEntity: true, Ent: &dwg.EntityCommon{}, Body: table})
+	// Changing the insertion point leaves the grid and native content intact.
+	for i := range r.Groups {
+		if r.Groups[i].Code == 10 {
+			r.Groups[i].Value = "25.0"
+			break
+		}
+	}
+	for _, version := range []string{"AC1024", "AC1032"} {
+		dest := dwg.NewDocument(version, 30)
+		dest.Classes = d.Classes
+		x := newCtx(dest)
+		x.outVersion = version
+		b := x.importRecord(r, true).Body.(*dwg.Table)
+		cell := b.Content.Rows[0].Cells[0]
+		if b.InsPt[0] != 25 || b.Unknown38 != 6 || b.Break.Spacing != 2 || b.Content.Columns[0].Name != "Parts" ||
+			len(cell.Contents) != 2 || cell.Contents[1].Value.Str != "Second" {
+			t.Fatalf("%s: position, breaks or rich content changed", version)
+		}
+	}
+	for i := range r.Groups {
+		if r.Groups[i].Code == 142 {
+			r.Groups[i].Value = "20.0"
+		}
+	}
+	if b := src.importRecord(r, true).Body.(*dwg.Table); b.Content.Columns[0].Width != 20 {
+		t.Fatal("stored table content replaced an edited column")
+	}
+}
+
+func TestTextKeepsItsStyleWhenStyleNamesCollide(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	control := &dwg.TableControl{Entries: []dwg.Ref{{H: 11}, {H: 10}, {H: 12}}}
+	d.Add(&dwg.Object{Type: 0x34, Handle: 1, Body: control})
+	for i, name := range []string{"standard", "Standard", "STANDARD"} {
+		style := &dwg.Style{TableEntry: dwg.TableEntry{Name: name}, IsShapeFile: i == 2}
+		d.Add(&dwg.Object{Type: 0x35, Handle: uint64(10 + i), Body: style})
+	}
+	x := newCtx(d)
+	styles := []*dxf.Record{{Type: "TABLE", Groups: []dxf.Group{{Code: 2, Value: "STYLE"}}}}
+	for _, ref := range control.Entries {
+		styles = append(styles, fidelityRecord(t, x, d.ByHandle[ref.H]))
+	}
+	y := newCtx(dwg.NewDocument("AC1032", 30))
+	y.registerNames(&dxf.File{Sections: []*dxf.Section{{Name: "TABLES", Records: styles}}})
+	for _, r := range styles[1:] {
+		o := y.importRecord(r, false)
+		y.d.Add(o)
+		if o.Body.(*dwg.Style).Name != d.ByHandle[o.Handle].Body.(*dwg.Style).Name {
+			t.Fatalf("style %X lost its stored name", o.Handle)
+		}
+	}
+	for _, ref := range control.Entries {
+		a := &dwg.Text{}
+		a.Style = ref
+		r := fidelityRecord(t, x, &dwg.Object{Type: 1, Handle: 21, IsEntity: true, Ent: &dwg.EntityCommon{}, Body: a})
+		if got := y.importRecord(r, true).Body.(*dwg.Text).Style.H; got != ref.H {
+			t.Fatalf("imported text style %X, want %X", got, ref.H)
+		}
+		if ref.H == 12 {
+			for i := range r.Groups {
+				if r.Groups[i].Code == 7 {
+					r.Groups[i].Value = x.names[10]
+				}
+			}
+			if got := y.importRecord(r, true).Body.(*dwg.Text).Style.H; got != 10 {
+				t.Fatalf("imported edited text style %X", got)
+			}
+		}
+	}
+}
+
+func TestDuplicateBlockNamesKeepBothInsertTargets(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	d.Add(&dwg.Object{Type: 0x30, Handle: 1, Body: &dwg.TableControl{Entries: []dwg.Ref{{H: 12}, {H: 10}, {H: 11}}}})
+	for i, n := range []string{"valve", "DWGCONV_BLOCK_A", "VALVE"} {
+		h := uint64(10 + i)
+		d.Add(&dwg.Object{Type: 0x31, Handle: h, Body: &dwg.BlockHeader{TableEntry: dwg.TableEntry{Name: n}, Block: dwg.Ref{H: h + 20}}})
+	}
+	x := newCtx(d)
+	alias := x.names[10]
+	if alias == "valve" || alias == "DWGCONV_BLOCK_A" || x.names[12] != "VALVE" {
+		t.Fatal(x.names)
+	}
+	rec := func(o *dwg.Object) *dxf.Record {
+		var buf bytes.Buffer
+		w := dxf.NewWriter(&buf)
+		if !x.exportRecord(w, o) {
+			t.Fatal("could not export object")
+		}
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		groups := parseGroups(buf.String())
+		return &dxf.Record{Type: groups[0].Value, Groups: groups[1:]}
+	}
+	headers := []*dxf.Record{{Type: "TABLE", Groups: []dxf.Group{{Code: 2, Value: "BLOCK_RECORD"}}}, rec(d.ByHandle[12]), rec(d.ByHandle[10]), rec(d.ByHandle[11])}
+	y := newCtx(dwg.NewDocument("AC1032", 30))
+	y.registerNames(&dxf.File{Sections: []*dxf.Section{{Name: "TABLES", Records: headers}}})
+	for _, r := range headers[1:] {
+		y.d.Add(y.importRecord(r, false))
+	}
+	for _, h := range []uint64{10, 12} {
+		o := &dwg.Object{Type: 7, Handle: h + 50, IsEntity: true, Ent: &dwg.EntityCommon{}, Body: &dwg.Insert{InsertCommon: dwg.InsertCommon{BlockHdr: dwg.Ref{Code: 5, H: h}, Scale: [3]float64{1, 1, 1}}}}
+		r := rec(o)
+		if name, _ := r.Value(2); name != x.names[h] || y.importRecord(r, true).Body.(*dwg.Insert).BlockHdr.H != h {
+			t.Fatalf("wrong INSERT target %X", h)
+		}
+	}
+	b := y.d.ByHandle[10].Body.(*dwg.BlockHeader)
+	b.Block.H = 30
+	begin := &dwg.Block{Name: alias}
+	y.d.Add(&dwg.Object{Handle: 30, Body: begin})
+	y.restoreDuplicateBlockNames()
+	if b.Name != "valve" || begin.Name != "valve" {
+		t.Fatalf("stored block names %q/%q", b.Name, begin.Name)
+	}
+	b.Name = "edited"
+	y.restoreDuplicateBlockNames()
+	if b.Name != "edited" {
+		t.Fatal("lost edited block name")
+	}
+}
+
+func TestDataStoreFlagFollowsExternalGeometry(t *testing.T) {
+	x := newCtx(dwg.NewDocument("AC1032", 30))
+	x.asm = map[uint64][]byte{42: []byte("external modeler data")}
+	r := &dxf.Record{Type: "REGION", Groups: []dxf.Group{{Code: 5, Value: "2A"}, {Code: 100, Value: "AcDbEntity"}, {Code: 100, Value: "AcDbModelerGeometry"}, {Code: 290, Value: "0"}}}
+	if got := x.importRecord(r, true); !got.HasDS {
+		t.Fatal("missing data-store flag for external geometry")
+	}
+	r.Groups = append([]dxf.Group{{Code: 102, Value: noDataStoreFlagGroup}, {Code: 102, Value: "}"}}, r.Groups...)
+	if got := x.importRecord(r, true); got.HasDS {
+		t.Fatal("discarded explicit native data-store flag")
+	}
+	x.asm = nil
+	if got := x.importRecord(r, true); got.HasDS {
+		t.Fatal("data-store flag without external data")
+	}
+}
+
+func TestClosedSplineKeepsItsNativePeriodicityAndEditingMethod(t *testing.T) {
+	x := newCtx(dwg.NewDocument("AC1032", 30))
+	curve := &dwg.Spline{Scenario: 1, Flags1: 4, KnotParam: 15, Degree: 1, Closed: true, Periodic: true,
+		Knots: []float64{0, 0, 1, 1}, CtrlPts: [][3]float64{{0, 0, 0}, {2, 0, 0}}}
+	r := fidelityRecord(t, x, &dwg.Object{Type: 0x24, Handle: 21, IsEntity: true, Ent: &dwg.EntityCommon{}, Body: curve})
+	b := x.importRecord(r, true).Body.(*dwg.Spline)
+	if !b.Closed || !b.Periodic || b.Flags1 != 4 || !slices.Equal(b.CtrlPts, curve.CtrlPts) {
+		t.Fatal("native spline form changed")
+	}
+	for i := range r.Groups {
+		if r.Groups[i].Code == 70 {
+			r.Groups[i].Value = "24" // planar, linear, open curve
+		}
+	}
+	b = x.importRecord(r, true).Body.(*dwg.Spline)
+	if b.Closed || b.Periodic || b.Flags1 != 0 {
+		t.Fatal("did not honor the edited DXF spline flags")
+	}
+}
+
+func TestOleFrameKeepsNativeModeAndData(t *testing.T) {
+	x := newCtx(dwg.NewDocument("AC1018", 30))
+	frame := &dwg.Ole2Frame{Flags: 2, Mode: 1, Unknown: 2, Data: []byte{3, 2, 1}}
+	r := fidelityRecord(t, x, &dwg.Object{Type: 0x4a, Handle: 20, IsEntity: true, Ent: &dwg.EntityCommon{}, Body: frame})
+	b := x.importRecord(r, true).Body.(*dwg.Ole2Frame)
+	if b.Mode != 1 || b.Unknown != 2 || !bytes.Equal(b.Data, frame.Data) {
+		t.Fatal("OLE frame mode or payload changed")
+	}
+}
+
+func TestMTextHeightAndMaterialDataShareOneApplication(t *testing.T) {
+	x := newCtx(dwg.NewDocument("AC1018", 30))
+	x.addName("APPID", "ACAD", 12)
+	r := &dxf.Record{Type: "MTEXT", Groups: []dxf.Group{{Code: 5, Value: "2A"}, {Code: 100, Value: "AcDbEntity"}, {Code: 100, Value: "AcDbMText"}, {Code: 46, Value: "2.5"}, {Code: 1, Value: "sample"}, {Code: 1001, Value: "ACAD"}, {Code: 1000, Value: "RTMaterial"}, {Code: 1005, Value: "0"}}}
+	got := x.importRecord(r, true)
+	if len(got.EED) != 1 || got.EED[0].App.H != 12 {
+		t.Fatalf("expected a single ACAD application, got %d", len(got.EED))
+	}
+	gs, ok := eedToGroups(got.EED[0].Data, false, x.d.Text)
+	if !ok || len(acadBlock(x, got, "ACAD_MTEXT_DEFINED_HEIGHT")) != 2 || !slices.Contains(gs, dxf.Group{Code: 1000, Value: "RTMaterial"}) {
+		t.Fatal("height or material data missing")
+	}
+}
+
+func TestDuplicateLayerNamesKeepEntityReferences(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	control := &dwg.TableControl{Entries: []dwg.Ref{{H: 12}, {H: 10}, {H: 11}}}
+	d.Add(&dwg.Object{Type: 0x32, Handle: 1, Body: control})
+	for i, name := range []string{"0", "DWGCONV_LAYER_A", "0"} {
+		d.Add(&dwg.Object{Type: 0x33, Handle: uint64(10 + i), Body: &dwg.Layer{TableEntry: dwg.TableEntry{Name: name}}})
+	}
+	x := newCtx(d)
+	alias := x.names[10]
+	if alias == "0" || alias == "DWGCONV_LAYER_A" || x.names[12] != "0" {
+		t.Fatalf("layer table names %v", x.names)
+	}
+	toRecord := func(o *dwg.Object) *dxf.Record {
+		var data bytes.Buffer
+		w := dxf.NewWriter(&data)
+		x.exportRecord(w, o)
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		g := parseGroups(data.String())
+		return &dxf.Record{Type: g[0].Value, Groups: g[1:]}
+	}
+	layers := []*dxf.Record{{Type: "TABLE", Groups: []dxf.Group{{Code: 2, Value: "LAYER"}}}}
+	for _, r := range control.Entries {
+		layers = append(layers, toRecord(d.ByHandle[r.H]))
+	}
+	y := newCtx(dwg.NewDocument("AC1032", 30))
+	y.registerNames(&dxf.File{Sections: []*dxf.Section{{Name: "TABLES", Records: layers}}})
+	for _, h := range []uint64{10, 12} {
+		line := &dwg.Object{Type: 0x13, Handle: h + 20, IsEntity: true, Ent: &dwg.EntityCommon{Layer: dwg.Ref{Code: 5, H: h}}, Body: &dwg.Line{}}
+		rec := toRecord(line)
+		if n, _ := rec.Value(8); n != x.names[h] || y.importRecord(rec, true).Ent.Layer.H != h {
+			t.Fatalf("reference to layer %X changed", h)
+		}
+	}
+	dup := layers[2]
+	if v := y.importRecord(dup, false).Body.(*dwg.Layer).Name; v != "0" {
+		t.Fatalf("native layer name %q", v)
+	}
+	for i := range dup.Groups {
+		if dup.Groups[i].Code == 2 {
+			dup.Groups[i].Value = "Edited"
+		}
+	}
+	if v := y.importRecord(dup, false).Body.(*dwg.Layer).Name; v != "Edited" {
+		t.Fatalf("ignored edited layer name %q", v)
+	}
+}
+
+func TestLayoutViewportListTracksBlockEdits(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	header := &dwg.BlockHeader{Entities: []dwg.Ref{{H: 20}, {H: 21}, {H: 22}}}
+	d.Add(&dwg.Object{Handle: 10, Type: 0x31, Body: header})
+	d.Add(&dwg.Object{Handle: 20, Type: 0x22})
+	d.Add(&dwg.Object{Handle: 21, Type: 0x13})
+	d.Add(&dwg.Object{Handle: 22, Type: 0x22})
+	x := newCtx(d)
+	ports := []dwg.Ref{{Code: 4, H: 20}, {Code: 4, H: 22}}
+	for _, expected := range [][]dwg.Ref{ports, {ports[1], ports[0]}, nil} {
+		layout := &dwg.Layout{BlockRecord: dwg.Ref{Code: 4, H: 10}, Viewports: expected}
+		o := &dwg.Object{Type: 0x52, Handle: 15, Body: layout}
+		var data bytes.Buffer
+		w := dxf.NewWriter(&data)
+		x.exportRecord(w, o)
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(data.String(), layoutViewportsGroup) == slices.Equal(expected, ports) {
+			t.Fatal("unexpected viewport metadata")
+		}
+		g := parseGroups(data.String())
+		r := &dxf.Record{Type: "LAYOUT", Groups: g[1:]}
+		if got := x.importRecord(r, false).Body.(*dwg.Layout).Viewports; !slices.Equal(got, expected) {
+			t.Fatalf("viewport list %v, want %v", got, expected)
+		}
+		entities := header.Entities
+		header.Entities = entities[:1]
+		got := x.importRecord(r, false).Body.(*dwg.Layout).Viewports
+		header.Entities = entities
+		if !slices.Equal(got, ports[:1]) {
+			t.Fatalf("stale viewport metadata superseded an edit: %v", got)
+		}
+	}
+}
+
+func TestExtensionDictionaryCannotPointToDrawingEntity(t *testing.T) {
+	d := dwg.NewDocument("AC1027", 30)
+	d.Add(&dwg.Object{Handle: 7, Type: 0x13, IsEntity: true, Body: &dwg.Line{}, Ent: &dwg.EntityCommon{}})
+	x := newCtx(d)
+	o := &dwg.Object{Type: 0x31, Handle: 20, XDic: dwg.Ref{Code: 3, H: 7}, Body: &dwg.BlockHeader{}}
+	var data bytes.Buffer
+	w := dxf.NewWriter(&data)
+	x.exportRecord(w, o)
+	x.exportRecord(w, d.ByHandle[7])
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(data.String(), "ACAD_XDICTIONARY") || !strings.Contains(data.String(), "LINE") {
+		t.Fatal("invalid dictionary pointer or missing target line")
+	}
+}
+
+func TestShapeFileDoesNotReplaceTheTextStyleWithTheSameName(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	x := newCtx(d)
+	f := &dxf.File{Sections: []*dxf.Section{{Name: "TABLES", Records: []*dxf.Record{
+		{Type: "TABLE", Groups: []dxf.Group{{Code: 2, Value: "STYLE"}}},
+		{Type: "STYLE", Groups: []dxf.Group{{Code: 5, Value: "A"}, {Code: 2, Value: "Standard"}, {Code: 70, Value: "0"}}},
+		{Type: "STYLE", Groups: []dxf.Group{{Code: 5, Value: "B"}, {Code: 2, Value: "STANDARD"}, {Code: 70, Value: "1"}}},
+	}}}}
+	x.registerNames(f)
+	if x.byName["STYLE"]["STANDARD"] != 10 {
+		t.Fatal("shape-file style displaced the text style on import")
+	}
+	text := &dwg.Object{Type: 0x35, Handle: 10, Body: &dwg.Style{TableEntry: dwg.TableEntry{Name: "Standard"}}}
+	shape := &dwg.Object{Type: 0x35, Handle: 11, Body: &dwg.Style{TableEntry: dwg.TableEntry{Name: "STANDARD"}, IsShapeFile: true, FontName: "symbols.shx"}}
+	d.Add(text)
+	d.Add(shape)
+	x = newCtx(d)
+	if x.byName["STYLE"]["STANDARD"] != 10 {
+		t.Fatal("shape-file style displaced the text style on export")
+	}
+	var out bytes.Buffer
+	w := dxf.NewWriter(&out)
+	x.exportRecord(w, shape)
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	g := parseGroups(out.String())
+	record := &dxf.Record{Type: "STYLE", Groups: g[1:]}
+	if name, _ := record.Value(2); name != "" {
+		t.Fatalf("shape file exported as text style %q", name)
+	}
+	back := x.importRecord(record, false).Body.(*dwg.Style)
+	if back.Name != "STANDARD" || back.FontName != "symbols.shx" || !back.IsShapeFile {
+		t.Fatalf("shape file changed: %+v", back)
+	}
+}
+
+func TestNullTextStyleCanBeEditedInDXF(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	d.Add(&dwg.Object{Type: 0x35, Handle: 10, Body: &dwg.Style{TableEntry: dwg.TableEntry{Name: "Standard"}}})
+	x := newCtx(d)
+	o := &dwg.Object{Type: 1, Handle: 20, IsEntity: true, Ent: &dwg.EntityCommon{}, Body: &dwg.Text{}}
+	var out bytes.Buffer
+	w := dxf.NewWriter(&out)
+	x.exportRecord(w, o)
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	g := parseGroups(out.String())
+	r := &dxf.Record{Type: "TEXT", Groups: g[1:]}
+	if s := x.importRecord(r, true).Body.(*dwg.Text).Style; s.H != 0 {
+		t.Fatal("null text style became Standard")
+	}
+	for i, group := range r.Groups {
+		if group == (dxf.Group{Code: 1, Value: ""}) {
+			r.Groups = slices.Insert(r.Groups, i+1, dxf.Group{Code: 7, Value: "Standard"})
+			break
+		}
+	}
+	if s := x.importRecord(r, true).Body.(*dwg.Text).Style; s.H != 10 {
+		t.Fatal("explicitly assigned text style was overridden")
+	}
+}
+
+func TestCachedGraphicsStayInTheirEntitySubclass(t *testing.T) {
+	x := newCtx(dwg.NewDocument("AC1032", 30))
+	graphic := bytes.Repeat([]byte{2, 4, 6}, 110)
+	o := &dwg.Object{Type: 0x13, Handle: 0x72, IsEntity: true, Ent: &dwg.EntityCommon{HasGraphic: true, Graphic: graphic}, Body: &dwg.Line{}}
+	var out bytes.Buffer
+	w := dxf.NewWriter(&out)
+	x.exportRecord(w, o)
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	g := parseGroups(out.String())
+	r := &dxf.Record{Type: "LINE", Groups: g[1:]}
+	b := x.importRecord(r, true)
+	if b == nil || x.importErr != nil || !b.Ent.HasGraphic || !bytes.Equal(b.Ent.Graphic, graphic) {
+		t.Fatal("cached entity graphics changed")
+	}
+}
+
+func TestEditableHatchAndTextMaskSettings(t *testing.T) {
+	x := newCtx(dwg.NewDocument("AC1032", 30))
+	h := &dwg.Hatch{Name: "SOLID", SolidFill: true, Associative: true, GradName: "LINEAR",
+		GradColors: []dwg.HatchGradColor{{Value: 0, RGB: eRGB(0xc2, 0x00ff00)}, {Value: 1, RGB: eRGB(0xc2, 0xff0000)}}}
+	tm := &dwg.MText{BgFlags: 0x10, BgColor: dCmcFromACI(256), BgScale: 1.25}
+	for _, o := range []*dwg.Object{{Type: 0x4e, Body: h}, {Type: 0x2c, Body: tm}} {
+		o.IsEntity, o.Handle, o.Ent = true, 0xb, &dwg.EntityCommon{}
+		var out bytes.Buffer
+		w := dxf.NewWriter(&out)
+		x.exportRecord(w, o)
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		g := parseGroups(out.String())
+		r := x.importRecord(&dxf.Record{Type: g[0].Value, Groups: g[1:]}, true)
+		switch b := r.Body.(type) {
+		case *dwg.Hatch:
+			if b.IsGradient != 0 || !b.Associative || b.GradName != h.GradName || !slices.Equal(b.GradColors, h.GradColors) {
+				t.Fatal("inactive gradient settings or associativity changed")
+			}
+		case *dwg.MText:
+			if b.BgFlags != tm.BgFlags || b.BgColor.RGB != tm.BgColor.RGB || b.BgScale != tm.BgScale {
+				t.Fatal("text frame color or margin changed")
+			}
+		}
+	}
+}
+
+func TestUnjustifiedAttributeKeepsItsStoredAlignmentPoint(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	x := &ctx{d: d}
+	r := &dxf.Record{Type: "ATTDEF", Groups: []dxf.Group{
+		{Code: 5, Value: "15"}, {Code: 100, Value: "AcDbText"}, {Code: 10, Value: "3"}, {Code: 20, Value: "1"},
+		{Code: 100, Value: "AcDbAttributeDefinition"}, {Code: 2, Value: "TAG"},
+		{Code: 11, Value: "3"}, {Code: 21, Value: "1"}, {Code: 31, Value: "0"},
+	}}
+	obj := x.importRecord(r, true)
+	a := obj.Body.(*dwg.Attdef)
+	if a.Alignment != [2]float64{3, 1} || a.DataFlags&2 != 0 {
+		t.Fatalf("stored attribute alignment lost: %v, flags %X", a.Alignment, a.DataFlags)
+	}
+	var out bytes.Buffer
+	w := dxf.NewWriter(&out)
+	x.exportRecord(w, obj)
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(strings.ReplaceAll(out.String(), "\r", ""), "\n 11\n"); n != 1 {
+		t.Fatalf("expected one alignment point in the attribute subclass, got %d", n)
+	}
+}
+
+func TestExternalSymbolTableReferences(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	for i, name := range []string{"Plant", "Plant|Unit", "Local"} {
+		d.Add(&dwg.Object{Type: 0x31, Handle: uint64(i + 10), Body: &dwg.BlockHeader{
+			TableEntry: dwg.TableEntry{Name: name}, IsXref: i == 0, XrefOverlaid: i == 1}})
+	}
+	x := newCtx(d)
+	for _, tc := range []struct {
+		name      string
+		dependent bool
+		want      uint64
+	}{{"plant|pipes", true, 10}, {"Plant|UNIT|labels", true, 11},
+		{"Plant|detail|labels", true, 10}, {"Local|text", true, 0}, {"Plant|pipes", false, 0}} {
+		entry := dwg.TableEntry{Name: tc.name, Xdep: tc.dependent, XrefBlock: dwg.Ref{Code: 5}}
+		x.restoreTableXref(&entry)
+		if entry.XrefBlock != (dwg.Ref{Code: 5, H: tc.want}) {
+			t.Errorf("%s with dependency %v: got %+v, want %X", tc.name, tc.dependent, entry.XrefBlock, tc.want)
+		}
+	}
+}
+
 func TestAnonymousBlockNamesAgreeWithTheirReferences(t *testing.T) {
 	d := dwg.NewDocument("AC1018", 30)
 	control := &dwg.TableControl{Special: []dwg.Ref{{H: 10}, {H: 11}}, Entries: []dwg.Ref{{H: 12}, {H: 13}}}
@@ -66,6 +558,45 @@ func TestMTextEmbeddedCoordinatesStayInTheirOwnComponent(t *testing.T) {
 	}
 }
 
+func TestMTextAnnotationStateSurvivesDXF(t *testing.T) {
+	x := &ctx{d: dwg.NewDocument("AC1032", 30)}
+	annotation := []dxf.Group{{Code: 1001, Value: "AcadAnnotative"}, {Code: 1000, Value: "AnnotativeData"},
+		{Code: 1002, Value: "{"}, {Code: 1070, Value: "1"}, {Code: 1070, Value: "1"}, {Code: 1002, Value: "}"}}
+	for _, tc := range []struct {
+		name    string
+		extra   []dxf.Group
+		enabled bool
+	}{
+		{"plain", nil, false},
+		{"standard annotation", annotation, true},
+		{"native without xdata", []dxf.Group{{Code: 102, Value: mtextAnnotationGroup}, {Code: 290, Value: "1"}, {Code: 102, Value: "}"}}, true},
+		{"native off despite xdata", append([]dxf.Group{{Code: 102, Value: mtextAnnotationGroup}, {Code: 290, Value: "0"}, {Code: 102, Value: "}"}}, annotation...), false},
+	} {
+		r := &dxf.Record{Type: "MTEXT", Groups: []dxf.Group{{Code: 5, Value: "21"}, {Code: 100, Value: "AcDbEntity"}, {Code: 100, Value: "AcDbMText"}, {Code: 1, Value: "label"}}}
+		r.Groups = append(r.Groups, tc.extra...)
+		if b := x.importRecord(r, true).Body.(*dwg.MText); b.NotAnnotative == tc.enabled {
+			t.Errorf("%s: incorrect native annotation flag", tc.name)
+		}
+	}
+}
+
+func TestLegacyMTextUnicodeEscapeWithInlineFont(t *testing.T) {
+	var out bytes.Buffer
+	w := dxf.NewWriter(&out)
+	w.UnescapeU = true
+	text := strings.Repeat("A", 246) + `{\fArial|b0|i0|c0|p34;\U+00B0}C`
+	mtextValue(dxf.NewWriteMapper(w), &text)
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	groups := parseGroups(out.String())
+	var got string
+	mtextValue(dxf.NewReadMapper(&dxf.Record{Groups: groups}), &got)
+	if len(groups) != 2 || got != text {
+		t.Fatalf("explicit glyph changed across MTEXT chunks: %q", got)
+	}
+}
+
 func TestSplineFitMethodWithStoredControlPoints(t *testing.T) {
 	d := dwg.NewDocument("AC1032", 30)
 	x := &ctx{d: d}
@@ -85,13 +616,20 @@ func TestSplineFitMethodWithStoredControlPoints(t *testing.T) {
 }
 
 func TestProxyObjectWithEmbeddedStreams(t *testing.T) {
-	for _, version := range []string{"AC1027", "AC1032"} {
+	for _, version := range []string{"AC1018", "AC1021", "AC1027", "AC1032"} {
 		d := dwg.NewDocument(version, 30)
 		x := &ctx{d: d, outVersion: version}
-		body := &dwg.ProxyObject{ClassID: 750, DrawingFormat: 25 | 104<<16, Version: 25, MaintVersion: 104,
+		body := &dwg.ProxyObject{ClassID: 750, ClassName: "cn:CustomStyle", DrawingFormat: 25 | 104<<16, Version: 25, MaintVersion: 104,
 			OrigDataFormat: true, Data: []byte{0xa0}, DataBits: 3, Strings: []byte{0xc0}, StringBits: 2,
 			ObjIDs: []dwg.Ref{{Code: 5, H: 9}}}
 		obj := &dwg.Object{Type: 499, Handle: 5, Owner: dwg.Ref{Code: 4, H: 1}, XDicMiss: true, Body: body}
+		if !d.Version.R2007 {
+			body.Strings, body.StringBits = nil, 0
+		}
+		decoded := d.DecodeNativeRecord(obj.Encode(d.Version, d.Text), obj.Handle)
+		if decoded == nil || decoded.Body.(*dwg.ProxyObject).ClassName != body.ClassName {
+			t.Fatalf("%s: native proxy class name was not decoded", version)
+		}
 		var out bytes.Buffer
 		w := dxf.NewWriter(&out)
 		w.Str(0, "SECTION")
@@ -111,8 +649,8 @@ func TestProxyObjectWithEmbeddedStreams(t *testing.T) {
 			t.Fatalf("%s: genuine proxy not restored: %v", version, x.importErr)
 		}
 		b := back.Body.(*dwg.ProxyObject)
-		if b.ClassID != 750 || !b.OrigDataFormat || b.DataBits != 3 || !bytes.Equal(b.Data, body.Data) ||
-			b.StringBits != 2 || !bytes.Equal(b.Strings, body.Strings) || !slices.Equal(b.ObjIDs, body.ObjIDs) ||
+		if b.ClassID != 750 || b.ClassName != body.ClassName || !b.OrigDataFormat || b.DataBits != 3 || !bytes.Equal(b.Data, body.Data) ||
+			b.StringBits != body.StringBits || !bytes.Equal(b.Strings, body.Strings) || !slices.Equal(b.ObjIDs, body.ObjIDs) ||
 			(d.Version.R2018 && (b.Version != 25 || b.MaintVersion != 104)) ||
 			(!d.Version.R2018 && b.DrawingFormat != body.DrawingFormat) {
 			t.Fatalf("%s: proxy payload changed: %+v", version, b)
@@ -234,6 +772,61 @@ func TestAcDsPropertyOrder(t *testing.T) {
 	x.importAcds(f)
 	if !bytes.Equal(x.thumbnails[10], []byte{0x12, 0x34}) || !bytes.Equal(x.asm[10], []byte{0xAB, 0xCD}) {
 		t.Fatalf("binary properties: %x, %x", x.thumbnails[10], x.asm[10])
+	}
+}
+
+func TestStoredBlockAttributeFlag(t *testing.T) {
+	b := &dwg.BlockHeader{HasAttribs: true, Loaded: true}
+	if got := blockFlags(b); got != 2|32 {
+		t.Fatalf("linework-only block flags: %d", got)
+	}
+	b.HasAttribs = false
+	if got := blockFlags(b); got != 32 {
+		t.Fatalf("disabled block attribute flag: %d", got)
+	}
+}
+
+func TestModelerDisplayRoundTripAndDXFEdits(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	d.File = &container.File{Version: "AC1032"}
+	geometry := []byte("test SAB")
+	x := &ctx{d: d, outVersion: "AC1032", asm: map[uint64][]byte{42: geometry}}
+	a := &dwg.Acis{Version: 2, Data: dwg.AcisData{File: geometry}, HasRevision: true,
+		GUID: [16]byte{0x41, 0x22, 0x33, 0x44, 0xff, 0, 0, 1, 8},
+		AcisDisplay: dwg.AcisDisplay{Wireframe: true, PointPresent: true, Point: [3]float64{12.5, 9, 0},
+			NumIsolines: 4, IsolinesPresent: true, Empty2: true,
+			Materials: []dwg.ModelerReference{{Low: 2, Handle: dwg.Ref{Code: 5, H: 13}}}}}
+	obj := &dwg.Object{Handle: 42, Type: 0x25, IsEntity: true, XDicMiss: true,
+		Ent: &dwg.EntityCommon{EntMode: 2, LtypeScale: 1}, Body: a}
+	var out bytes.Buffer
+	w := dxf.NewWriter(&out)
+	x.exportRecord(w, obj)
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	groups := parseGroups(out.String())
+	r := &dxf.Record{Type: "REGION", Groups: groups[1:]}
+	read := func() *dwg.Acis { return x.importRecord(r, true).Body.(*dwg.Acis) }
+	got := read()
+	if !got.HasRevision || got.GUID != a.GUID || got.Point != a.Point || !got.Wireframe ||
+		!slices.Equal(got.Materials, a.Materials) || !bytes.Equal(got.Data.File, geometry) {
+		t.Fatalf("modeler data changed: %+v", got)
+	}
+	// Editing standard fields must take precedence over the extra display data.
+	for i, g := range r.Groups {
+		if g.Code == 2 && g.Value == formatGUID(a.GUID) {
+			r.Groups[i].Value = "{00000001-0002-0003-0405-060708090a0b}"
+		}
+		if g.Code == 290 {
+			r.Groups[i].Value = "0"
+		}
+	}
+	if got = read(); got.GUID == a.GUID || got.HasRevision || got.Point != a.Point {
+		t.Fatal("the display cache replaced edited DXF revision fields")
+	}
+	x.asm[42] = []byte("edited SAB")
+	if got = read(); got.Wireframe || len(got.Materials) != 0 || !bytes.Equal(got.Data.File, x.asm[42]) {
+		t.Fatal("stale wireframe or materials after an edit to the solid")
 	}
 }
 
