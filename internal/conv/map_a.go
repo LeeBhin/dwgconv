@@ -296,6 +296,19 @@ func mtextFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.MText) {
 	x.textStyleRef(m, &b.Style)
 	m.Extrusion(&b.Extrusion)
 	m.Point3Def(11, &b.XAxis, [3]float64{1, 0, 0})
+	cols := mtextColumns(x, o, b)
+	keepColumnData := cols.keepLegacy(b)
+	if m.Reading() {
+		// Extents are optional, and the writer can place them after the line spacing.
+		pos := m.Pos()
+		m.Float(42, &b.ExtWidth)
+		m.Seek(pos)
+		m.Float(43, &b.ExtHeight)
+		m.Seek(pos)
+	} else if keepColumnData {
+		m.Float(42, &b.ExtWidth)
+		m.Float(43, &b.ExtHeight)
+	}
 	m.Int16(73, &b.LineSpStyle)
 	m.Float(44, &b.LineSpFactor)
 	if !m.Reading() {
@@ -305,9 +318,8 @@ func mtextFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.MText) {
 	} else if m.Has(90) {
 		bgFields(m, b)
 	}
-	cols := mtextColumns(x, o, b)
 	if !m.Reading() {
-		if cols != nil {
+		if cols != nil && !keepColumnData {
 			embeddedColumns(m, b, cols)
 		}
 	} else if m.Has(101) {
@@ -391,12 +403,17 @@ type mtextCols struct {
 	heights    []float64
 }
 
-// mtextColumns returns the column data: native fields (R2018) or ACAD_MTEXT_COLUMN_INFO xdata (older).
+// Older DWGs store dynamic MTEXT columns in ACAD xdata. Expanding a single
+// manual-height column to an Embedded Object changes where AutoCAD places
+// center- and bottom-aligned labels, even when all field values agree.
+func (c *mtextCols) keepLegacy(b *dwg.MText) bool {
+	return c != nil && b.ColType == 0 && c.typ == 2 && c.count == 1 &&
+		!c.auto && len(c.heights) == 1
+}
+
+// mtextColumns returns native R2018 fields or the legacy ACAD column settings.
 func mtextColumns(x *ctx, o *dwg.Object, b *dwg.MText) *mtextCols {
-	if x.d.Version.R2018 {
-		if b.ColType == 0 {
-			return nil
-		}
+	if x.d.Version.R2018 && b.ColType != 0 {
 		return &mtextCols{b.ColType, b.ColCount, b.ColWidth, b.ColGutter, b.ColAutoHeight, b.ColFlowRev, b.ColHeights}
 	}
 	g := acadBlock(x, o, "ACAD_MTEXT_COLUMN_INFO")
@@ -425,6 +442,9 @@ func mtextColumns(x *ctx, o *dwg.Object, b *dwg.MText) *mtextCols {
 			}
 			i += n
 		}
+	}
+	if x.d.Version.R2018 && !c.keepLegacy(b) {
+		return nil
 	}
 	return c
 }

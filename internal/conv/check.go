@@ -228,8 +228,8 @@ func (x *ctx) eedDiff(want, got *dwg.Object) string {
 				continue
 			}
 			gs, _ := eedToGroups(e.Data, x.d.Version.R2007, x.d.Text)
-			if _, mtext := o.Body.(*dwg.MText); mtext && strings.EqualFold(app, "ACAD") {
-				gs = dropACADBlocks(gs)
+			if b, mtext := o.Body.(*dwg.MText); mtext && strings.EqualFold(app, "ACAD") {
+				gs = x.dropFoldedMTextData(gs, o, b)
 			}
 			if len(gs) == 0 {
 				continue

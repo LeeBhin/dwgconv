@@ -339,8 +339,8 @@ func (x *ctx) xdata(m *dxf.Mapper, o *dwg.Object) {
 			if foldedApps[strings.ToUpper(app)] {
 				continue
 			}
-			if _, mtext := o.Body.(*dwg.MText); mtext && strings.EqualFold(app, "ACAD") {
-				gs = dropACADBlocks(gs)
+			if b, mtext := o.Body.(*dwg.MText); mtext && strings.EqualFold(app, "ACAD") {
+				gs = x.dropFoldedMTextData(gs, o, b)
 				if len(gs) == 0 {
 					continue
 				}
@@ -399,13 +399,17 @@ var foldedApps = map[string]bool{"ACDBATTR": true, "ACDBSAVEDBYOBJECTVERSION": t
 // foldedACADBlocks are ACAD xdata blocks that DXF carries as MTEXT groups (46, 101 Embedded Object).
 var foldedACADBlocks = []string{"ACAD_MTEXT_DEFINED_HEIGHT", "ACAD_MTEXT_COLUMN_INFO"}
 
-// dropACADBlocks removes the folded NAME_BEGIN ... NAME_END blocks from ACAD xdata.
-func dropACADBlocks(gs []dxf.Group) []dxf.Group {
+// dropFoldedMTextData removes only the ACAD blocks emitted as native DXF fields.
+func (x *ctx) dropFoldedMTextData(gs []dxf.Group, o *dwg.Object, b *dwg.MText) []dxf.Group {
+	keepColumns := mtextColumns(x, o, b).keepLegacy(b)
 	out := gs[:0:0]
 	for i := 0; i < len(gs); i++ {
 		g := gs[i]
 		folded := false
 		for _, n := range foldedACADBlocks {
+			if keepColumns && n == "ACAD_MTEXT_COLUMN_INFO" {
+				continue
+			}
 			if g.Code == 1000 && g.Value == n+"_BEGIN" {
 				for j := i + 1; j < len(gs); j++ {
 					if gs[j].Code == 1000 && gs[j].Value == n+"_END" {

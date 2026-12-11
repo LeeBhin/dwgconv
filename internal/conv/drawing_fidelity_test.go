@@ -247,6 +247,51 @@ func TestMTextHeightAndMaterialDataShareOneApplication(t *testing.T) {
 	}
 }
 
+func TestBottomAlignedLegacyMTextColumn(t *testing.T) {
+	x := newCtx(dwg.NewDocument("AC1024", 30))
+	x.addName("APPID", "ACAD", 12)
+	b := &dwg.MText{Value: "P-123", RectWidth: 2, TextHeight: 1, ExtWidth: 3, ExtHeight: 1.2, Attachment: 7,
+		DrawingDir: 5, XAxis: [3]float64{1, 0, 0}, Extrusion: [3]float64{0, 0, 1}}
+	o := &dwg.Object{Type: 0x2c, Handle: 20, IsEntity: true, Ent: &dwg.EntityCommon{}, Body: b}
+	data := []dxf.Group{g70(75), g70(2), g70(79), g70(0), g70(76), g70(1), g70(78), g70(0),
+		g70(48), g40(2), g70(49), g40(1), g70(50), g70(1), g40(0)}
+	addACADBlock(x, o, "ACAD_MTEXT_COLUMN_INFO", data)
+	r := fidelityRecord(t, x, o)
+	if _, embedded := r.Value(101); embedded || !slices.Contains(r.Groups, dxf.Group{Code: 1000, Value: "ACAD_MTEXT_COLUMN_INFO_BEGIN"}) {
+		t.Fatal("a zero-height legacy column was expanded into a native column")
+	}
+	for _, version := range []string{"AC1024", "AC1032"} {
+		target := newCtx(dwg.NewDocument(version, 30))
+		target.addName("APPID", "ACAD", 12)
+		got := target.importRecord(r, true)
+		text := got.Body.(*dwg.MText)
+		if text.RectWidth != b.RectWidth || text.ExtWidth != b.ExtWidth || text.ExtHeight != b.ExtHeight ||
+			!slices.Equal(acadBlock(target, got, "ACAD_MTEXT_COLUMN_INFO"), data) {
+			t.Fatalf("%s lost the original sizes or column settings", version)
+		}
+		out := fidelityRecord(t, target, got)
+		_, embedded := out.Value(101)
+		_, width := out.Value(42)
+		_, height := out.Value(43)
+		if embedded || !width || !height {
+			t.Fatalf("%s changed the column representation on the next export", version)
+		}
+	}
+	o.EED = nil
+	data[len(data)-1] = g40(5)
+	addACADBlock(x, o, "ACAD_MTEXT_COLUMN_INFO", data)
+	if _, embedded := fidelityRecord(t, x, o).Value(101); embedded {
+		t.Fatal("a single legacy column with a positive height was expanded")
+	}
+	o.EED = nil
+	data[5], data[len(data)-2] = g70(2), g70(2)
+	data = append(data, g40(7))
+	addACADBlock(x, o, "ACAD_MTEXT_COLUMN_INFO", data)
+	if _, embedded := fidelityRecord(t, x, o).Value(101); !embedded {
+		t.Fatal("a multicolumn layout lost its native DXF representation")
+	}
+}
+
 func TestDuplicateLayerNamesKeepEntityReferences(t *testing.T) {
 	d := dwg.NewDocument("AC1032", 30)
 	control := &dwg.TableControl{Entries: []dwg.Ref{{H: 12}, {H: 10}, {H: 11}}}
