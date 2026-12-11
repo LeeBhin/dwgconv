@@ -453,8 +453,12 @@ func mtextColumns(x *ctx, o *dwg.Object, b *dwg.MText) *mtextCols {
 func embeddedColumns(m *dxf.Mapper, b *dwg.MText, c *mtextCols) {
 	s := "Embedded Object"
 	m.Str(101, &s)
-	one := int16(1)
-	m.Int16(70, &one)
+	// AutoCAD uses the column's copy of the attachment when laying out the text.
+	attachment := b.Attachment
+	if attachment < 1 || attachment > 9 {
+		attachment = 1
+	}
+	m.Int16(70, &attachment)
 	xa, ins := b.XAxis, b.Insertion
 	m.Point3(10, &xa)
 	m.Point3(11, &ins)

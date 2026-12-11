@@ -709,6 +709,26 @@ func TestAnonymousBlockNamesAgreeWithTheirReferences(t *testing.T) {
 	}
 }
 
+func TestMTextColumnAttachmentMatchesTheText(t *testing.T) {
+	x := newCtx(dwg.NewDocument("AC1032", 30))
+	b := &dwg.MText{Value: "First\\PSecond", TextHeight: 2, NotAnnotative: true, ColType: 2, ColCount: 1, ColHeights: []float64{-6}}
+	o := &dwg.Object{Type: 0x2c, Handle: 20, IsEntity: true, Ent: &dwg.EntityCommon{}, Body: b}
+	for attach := int16(1); attach <= 9; attach++ {
+		b.Attachment = attach
+		r := fidelityRecord(t, x, o)
+		i := slices.Index(r.Groups, dxf.Group{Code: 101, Value: "Embedded Object"})
+		if i < 0 || i+1 >= len(r.Groups) || r.Groups[i+1].Code != 70 || r.Groups[i+1].Int() != int64(attach) {
+			t.Fatalf("missing embedded attachment %d", attach)
+		}
+		// Older DXFs can have a constant 1 here. Keep the main MTEXT attachment on import.
+		r.Groups[i+1].Value = "1"
+		got := x.importRecord(r, true).Body.(*dwg.MText)
+		if got.Attachment != attach || got.AAttachment != int32(attach) {
+			t.Fatalf("lost main attachment %d on import", attach)
+		}
+	}
+}
+
 func TestMTextEmbeddedCoordinatesStayInTheirOwnComponent(t *testing.T) {
 	d := dwg.NewDocument("AC1032", 30)
 	x := &ctx{d: d}
