@@ -3,6 +3,7 @@ package conv
 import (
 	"crypto/rand"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/LeeBhin/dwgconv/internal/dwg"
@@ -217,7 +218,9 @@ func cProxyEntity(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.ProxyEntity) {
 			} else {
 				p.DrawingFmt = maint<<16 | ver&0xffff
 			}
-			if !x.d.Version.R2007 && x.importErr == nil {
+			pack := p.NStrBits > 0 || (ver >= 27 && !p.OrigDXF &&
+				!slices.Contains(m.Record().Groups, dxf.Group{Code: 102, Value: unframedProxyGroup}))
+			if !x.d.Version.R2007 && pack && x.importErr == nil {
 				p.PackProxyStrings()
 			}
 			*b = p

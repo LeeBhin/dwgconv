@@ -197,6 +197,10 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 		w.Str(102, "}")
 	}
 	if proxy, ok := o.Body.(*dwg.ProxyEntity); ok {
+		if !x.d.Version.R2007 && !proxy.OrigDXF && proxy.DrawingFmt&0xffff >= 27 && !proxy.HasProxyStringFrame() {
+			w.Str(102, unframedProxyGroup)
+			w.Str(102, "}")
+		}
 		w.Str(102, nativeProxyEntityGroup)
 		if proxy.ClassName != "" {
 			w.Str(1, proxy.ClassName)

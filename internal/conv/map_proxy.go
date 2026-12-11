@@ -10,6 +10,7 @@ import (
 
 const nativeProxyGroup = "{DWGCONV_PROXY_OBJECT"
 const nativeProxyEntityGroup = "{DWGCONV_PROXY_ENTITY"
+const unframedProxyGroup = "{DWGCONV_UNFRAMED_PROXY"
 
 func groupString(groups []dxf.Group, marker string) string {
 	i := slices.Index(groups, dxf.Group{Code: 102, Value: marker})

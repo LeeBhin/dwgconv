@@ -6,12 +6,17 @@ import (
 )
 
 func TestPackedProxyStrings(t *testing.T) {
-	for _, n := range []int{3, 32761, 32771} {
+	for _, n := range []int{0, 3, 32761, 32771} {
 		p := ProxyEntity{DataBits: []byte{0xa0}, NDataBits: 3, StrBits: make([]byte, (n+7)/8), NStrBits: n}
-		p.StrBits[0] = 0xa0
+		if n > 0 {
+			p.StrBits[0] = 0xa0
+		}
 		data, text := p.DataBits, p.StrBits
 		p.PackProxyStrings()
 		extra := 17
+		if n == 0 {
+			extra = 1
+		}
 		if n >= 32768 {
 			extra = 33
 		}
