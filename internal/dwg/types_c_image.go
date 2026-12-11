@@ -5,7 +5,7 @@ func init() {
 	classBodyFactory["WIPEOUT"] = func() Body { return &Wipeout{} }
 }
 
-// Image is IMAGE (§20.4.80); WIPEOUT uses the same layout. Unverified: no samples contain these.
+// Image is IMAGE (§20.4.80); WIPEOUT uses the same layout.
 type Image struct {
 	ClassVersion    int32      // 90
 	Pt0             [3]float64 // 10
@@ -21,7 +21,7 @@ type Image struct {
 	ClipBndType     int16      // 71: 1 rect, 2 polygon
 	ClipVerts       [][2]float64
 	ImageDef        Ref // 340
-	ImageDefReactor Ref // 360
+	ImageDefReactor Ref `ref:"3"` // 360
 }
 
 func (b *Image) data(c *codec, o *Object) {

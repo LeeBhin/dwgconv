@@ -2,6 +2,7 @@ package conv
 
 import (
 	"bytes"
+	"math"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -12,15 +13,15 @@ import (
 
 func init() {
 	register("ATTRIB", 0x02, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Attrib) {
-		textFields(m, x, &b.TextCommon, true)
+		hasLocalAlignment := textFields(m, x, &b.TextCommon, true)
 		m.Subclass("AcDbAttribute")
-		attribFields(m, x, o, &b.AttribCommon)
+		attribFields(m, x, o, &b.AttribCommon, hasLocalAlignment)
 	})
 	register("ATTDEF", 0x03, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Attdef) {
-		textFields(m, x, &b.TextCommon, true)
+		hasLocalAlignment := textFields(m, x, &b.TextCommon, true)
 		m.Subclass("AcDbAttributeDefinition")
 		m.Str(3, &b.Prompt)
-		attribFields(m, x, o, &b.AttribCommon)
+		attribFields(m, x, o, &b.AttribCommon, hasLocalAlignment)
 	})
 	register("BLOCK", 0x04, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Block) {
 		m.Subclass("AcDbBlockBegin")
@@ -133,13 +134,11 @@ func init() {
 		m.Extrusion(&b.Extrusion)
 		m.Point3(11, &b.XDir)
 	})
-	register("LEADER", 0x2D, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Leader) {
-		leaderFields(m, x, b)
-	})
+	register("LEADER", 0x2D, leaderFields)
 }
 
 // attribFields binds the AcDbAttribute / AcDbAttributeDefinition tail shared by ATTRIB and ATTDEF.
-func attribFields(m *dxf.Mapper, x *ctx, o *dwg.Object, a *dwg.AttribCommon) {
+func attribFields(m *dxf.Mapper, x *ctx, o *dwg.Object, a *dwg.AttribCommon, hasLocalAlignment bool) {
 	m.Str(2, &a.Tag)
 	m.Byte(70, &a.Flags)
 	m.Int16Def(73, &a.FieldLength, 0)
@@ -156,8 +155,7 @@ func attribFields(m *dxf.Mapper, x *ctx, o *dwg.Object, a *dwg.AttribCommon) {
 	m.Int16(71, &typ)
 	var unk int16
 	m.Int16(72, &unk)
-	al := [3]float64{a.Alignment[0], a.Alignment[1], a.Elevation}
-	m.Point3(11, &al)
+	attributeAlignment(m, &a.TextCommon, hasLocalAlignment)
 	if !m.Reading() {
 		return
 	}
@@ -169,8 +167,57 @@ func attribFields(m *dxf.Mapper, x *ctx, o *dwg.Object, a *dwg.AttribCommon) {
 	} else {
 		attrLockToEED(x, o, lock)
 	}
-	a.Alignment = [2]float64{al[0], al[1]}
 	a.DataFlags = textDataFlags(&a.TextCommon)
+}
+
+// The trailing attribute alignment is in world coordinates. The AcDbText
+// alignment and the two coordinates stored in DWG are in the entity plane.
+func attributeAlignment(m *dxf.Mapper, t *dwg.TextCommon, hasLocalAlignment bool) {
+	if m.Reading() && !m.Has(11) {
+		return
+	}
+	axes := attributeAxes(t.Extrusion)
+	var world [3]float64
+	for i := range world {
+		world[i] = axes[0][i]*t.Alignment[0] + axes[1][i]*t.Alignment[1] + axes[2][i]*t.Elevation
+	}
+	m.Point3(11, &world)
+	// Prefer the explicit plane coordinates when both copies are present.
+	// This also reads older exports that repeated the local point here.
+	if m.Reading() && !hasLocalAlignment {
+		for i := range t.Alignment {
+			t.Alignment[i] = axes[i][0]*world[0] + axes[i][1]*world[1] + axes[i][2]*world[2]
+		}
+	}
+}
+
+// AutoCAD's arbitrary axis algorithm constructs an orthonormal frame from the extrusion.
+func attributeAxes(normal [3]float64) [3][3]float64 {
+	if normal[0] == 0 && normal[1] == 0 {
+		sign := 1.0
+		if normal[2] < 0 {
+			sign = -1
+		}
+		return [3][3]float64{{sign, 0, 0}, {0, 1, 0}, {0, 0, sign}}
+	}
+	length := math.Hypot(math.Hypot(normal[0], normal[1]), normal[2])
+	for i := range normal {
+		normal[i] /= length
+	}
+	x := [3]float64{-normal[1], normal[0], 0}
+	if math.Abs(normal[0]) < 1.0/64 && math.Abs(normal[1]) < 1.0/64 {
+		x = [3]float64{normal[2], 0, -normal[0]}
+	}
+	length = math.Hypot(math.Hypot(x[0], x[1]), x[2])
+	for i := range x {
+		x[i] /= length
+	}
+	y := [3]float64{
+		normal[1]*x[2] - normal[2]*x[1],
+		normal[2]*x[0] - normal[0]*x[2],
+		normal[0]*x[1] - normal[1]*x[0],
+	}
+	return [3][3]float64{x, y, normal}
 }
 
 // R2004 files keep the lock position in "AcDbAttr" xdata (1070 0, 1070 lock); ODA folds it into 280.
@@ -246,9 +293,22 @@ func mtextFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.MText) {
 	m.Int16(71, &b.Attachment)
 	m.Int16(72, &b.DrawingDir)
 	mtextValue(m, &b.Value)
-	x.NameRefDef(m, 7, &b.Style, "STYLE", 5, "Standard")
+	x.textStyleRef(m, &b.Style)
 	m.Extrusion(&b.Extrusion)
 	m.Point3Def(11, &b.XAxis, [3]float64{1, 0, 0})
+	cols := mtextColumns(x, o, b)
+	keepColumnData := cols.keepLegacy(b)
+	if m.Reading() {
+		// Extents are optional, and the writer can place them after the line spacing.
+		pos := m.Pos()
+		m.Float(42, &b.ExtWidth)
+		m.Seek(pos)
+		m.Float(43, &b.ExtHeight)
+		m.Seek(pos)
+	} else if keepColumnData {
+		m.Float(42, &b.ExtWidth)
+		m.Float(43, &b.ExtHeight)
+	}
 	m.Int16(73, &b.LineSpStyle)
 	m.Float(44, &b.LineSpFactor)
 	if !m.Reading() {
@@ -258,9 +318,8 @@ func mtextFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.MText) {
 	} else if m.Has(90) {
 		bgFields(m, b)
 	}
-	cols := mtextColumns(x, o, b)
 	if !m.Reading() {
-		if cols != nil {
+		if cols != nil && !keepColumnData {
 			embeddedColumns(m, b, cols)
 		}
 	} else if m.Has(101) {
@@ -344,12 +403,17 @@ type mtextCols struct {
 	heights    []float64
 }
 
-// mtextColumns returns the column data: native fields (R2018) or ACAD_MTEXT_COLUMN_INFO xdata (older).
+// Older DWGs store dynamic MTEXT columns in ACAD xdata. Expanding a single
+// manual-height column to an Embedded Object changes where AutoCAD places
+// center- and bottom-aligned labels, even when all field values agree.
+func (c *mtextCols) keepLegacy(b *dwg.MText) bool {
+	return c != nil && b.ColType == 0 && c.typ == 2 && c.count == 1 &&
+		!c.auto && len(c.heights) == 1
+}
+
+// mtextColumns returns native R2018 fields or the legacy ACAD column settings.
 func mtextColumns(x *ctx, o *dwg.Object, b *dwg.MText) *mtextCols {
-	if x.d.Version.R2018 {
-		if b.ColType == 0 {
-			return nil
-		}
+	if x.d.Version.R2018 && b.ColType != 0 {
 		return &mtextCols{b.ColType, b.ColCount, b.ColWidth, b.ColGutter, b.ColAutoHeight, b.ColFlowRev, b.ColHeights}
 	}
 	g := acadBlock(x, o, "ACAD_MTEXT_COLUMN_INFO")
@@ -379,6 +443,9 @@ func mtextColumns(x *ctx, o *dwg.Object, b *dwg.MText) *mtextCols {
 			i += n
 		}
 	}
+	if x.d.Version.R2018 && !c.keepLegacy(b) {
+		return nil
+	}
 	return c
 }
 
@@ -386,8 +453,12 @@ func mtextColumns(x *ctx, o *dwg.Object, b *dwg.MText) *mtextCols {
 func embeddedColumns(m *dxf.Mapper, b *dwg.MText, c *mtextCols) {
 	s := "Embedded Object"
 	m.Str(101, &s)
-	one := int16(1)
-	m.Int16(70, &one)
+	// AutoCAD uses the column's copy of the attachment when laying out the text.
+	attachment := b.Attachment
+	if attachment < 1 || attachment > 9 {
+		attachment = 1
+	}
+	m.Int16(70, &attachment)
 	xa, ins := b.XAxis, b.Insertion
 	m.Point3(10, &xa)
 	m.Point3(11, &ins)
@@ -501,26 +572,41 @@ func mtextValue(m *dxf.Mapper, v *string) {
 	*v = sb.String()
 }
 
-func leaderFields(m *dxf.Mapper, x *ctx, b *dwg.Leader) {
+func leaderFields(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Leader) {
 	m.Subclass("AcDbLeader")
 	x.NameRef(m, 3, &b.DimStyle, "DIMSTYLE", 5)
 	m.Bool(71, &b.ArrowheadOn)
 	m.Int16Def(72, &b.PathType, 0)
-	// ODA omits 73 for annotation type 2 (all sample leaders; the DXF reference default is 3).
+	// Block-annotated leaders omit group 73 in the reference exports.
 	m.Int16Def(73, &b.AnnotType, 2)
 	hook := int16(0)
 	if b.HookXDir {
 		hook = 1
 	}
-	m.Int16Def(74, &hook, 0)
+	if m.Reading() && m.Has(75) {
+		hook = 1 // a DXF hook line defaults to the positive X direction flag
+	}
+	m.Int16(74, &hook)
+	points := b.Points
+	hasHook := false
+	if !m.Reading() && len(points) >= 2 {
+		last := len(points) - 1
+		if knee, ok := x.leaderKnee(o, b, points[last-1], points[last]); ok {
+			points = append(points[:last:last], knee, points[last])
+			hasHook = true
+		}
+	}
+	if m.Reading() || hasHook {
+		m.Bool(75, &hasHook)
+	}
 	m.FloatDef(40, &b.BoxHeight, 0)
 	m.FloatDef(41, &b.BoxWidth, 0)
-	n := m.Count(76, len(b.Points))
+	n := m.Count(76, len(points))
 	if m.Reading() {
-		b.Points = make([][3]float64, n)
+		points = make([][3]float64, n)
 	}
-	for i := range b.Points {
-		m.Point3(10, &b.Points[i])
+	for i := range points {
+		m.Point3(10, &points[i])
 	}
 	x.HandleRefOpt(m, 340, &b.Annotation, 5)
 	m.Extrusion(&b.Extrusion)
@@ -528,6 +614,7 @@ func leaderFields(m *dxf.Mapper, x *ctx, b *dwg.Leader) {
 	m.Point3(212, &b.OffsetBlock)
 	m.Point3Def(213, &b.EndPtProj, [3]float64{})
 	if m.Reading() {
+		b.Points = points
 		b.HookXDir = hook != 0
 		if len(b.Points) > 0 {
 			b.Origin = b.Points[0] // not in DXF; the first point is the documented default

@@ -3,14 +3,12 @@ package conv
 import (
 	"crypto/rand"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/LeeBhin/dwgconv/internal/dwg"
 	"github.com/LeeBhin/dwgconv/internal/dxf"
 )
-
-// Unverified against ODA: none of these types occur in the sample drawings.
-// Layouts follow the AutoCAD DXF reference.
 
 func init() {
 	acisName := map[int]string{0x25: "REGION", 0x26: "3DSOLID", 0x27: "BODY"}
@@ -19,11 +17,21 @@ func init() {
 		mp.name = func(o *dwg.Object) string { return acisName[o.Type] }
 	}
 	register("IMAGE", 0, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Image) {
-		cRaster(m, x, b)
+		cRaster(m, x, b, "AcDbRasterImage")
 	})
 	register("WIPEOUT", 0, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Wipeout) {
-		cRaster(m, x, &b.Image)
-		m.Subclass("AcDbWipeout")
+		subclass := "AcDbWipeout"
+		if m.Reading() {
+			// Older dwgconv DXFs put the fields in AcDbRasterImage and
+			// followed them with an empty AcDbWipeout subclass.
+			for _, g := range m.Rest() {
+				if g.Code == 100 && g.Value == "AcDbRasterImage" {
+					subclass = g.Value
+					break
+				}
+			}
+		}
+		cRaster(m, x, &b.Image, subclass)
 	})
 	register("ACAD_PROXY_ENTITY", 0x1F2, cProxyEntity)
 }
@@ -106,7 +114,9 @@ func cAcis(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Acis) {
 			}
 		}
 	}
-	if o.Type == 0x26 && x.d.Version.R2007 {
+	// The exported DXF is AC1032, including when the source DWG predates
+	// solid history. It requires the 3DSOLID subclass in both cases.
+	if o.Type == 0x26 && (!m.Reading() || x.d.Version.R2007) {
 		m.Subclass("AcDb3dSolid")
 		if m.Reading() && x.d.Version.R2013 {
 			b.HasHistory = m.Has(350)
@@ -129,9 +139,9 @@ func cEncodeSAT(s string) []byte {
 	return out
 }
 
-// cRaster binds AcDbRasterImage (IMAGE, and WIPEOUT before its own subclass).
-func cRaster(m *dxf.Mapper, x *ctx, b *dwg.Image) {
-	m.Subclass("AcDbRasterImage")
+// IMAGE and WIPEOUT use the same fields, each in its own subclass.
+func cRaster(m *dxf.Mapper, x *ctx, b *dwg.Image, subclass string) {
+	m.Subclass(subclass)
 	m.Int32(90, &b.ClassVersion)
 	m.Point3(10, &b.Pt0)
 	m.Point3(11, &b.UVec)
@@ -143,18 +153,39 @@ func cRaster(m *dxf.Mapper, x *ctx, b *dwg.Image) {
 	m.Byte(281, &b.Brightness)
 	m.Byte(282, &b.Contrast)
 	m.Byte(283, &b.Fade)
-	x.HandleRefOpt(m, 360, &b.ImageDefReactor, 3)
+	x.HandleRef(m, 360, &b.ImageDefReactor, 3)
 	m.Int16(71, &b.ClipBndType)
-	n := m.Count(91, len(b.ClipVerts))
-	if m.Reading() {
-		b.ClipVerts = make([][2]float64, n)
+	verts := b.ClipVerts
+	if !m.Reading() && subclass == "AcDbWipeout" && needsWipeoutClosure(b) {
+		verts = append(verts[:len(verts):len(verts)], verts[0])
 	}
-	for i := range b.ClipVerts {
-		m.Point2(14, &b.ClipVerts[i])
+	n := m.Count(91, len(verts))
+	if m.Reading() {
+		verts = make([][2]float64, n)
+	}
+	for i := range verts {
+		m.Point2(14, &verts[i])
+	}
+	if m.Reading() {
+		// Restore DWG's implicit closure only when the DXF still has the
+		// added closing vertex. Explicit edits to the boundary stay intact.
+		if m.Record().Type == "WIPEOUT" && n >= 4 && verts[0] == verts[n-1] {
+			if orig := integerGroup(m.Record().Groups, wipeoutClosureGroup, 90); len(orig) == 1 && orig[0] == int64(n-1) {
+				verts = verts[:n-1]
+			}
+		}
+		b.ClipVerts = verts
 	}
 	if x.d.Version.R2010 {
 		m.Bool(290, &b.ClipMode)
 	}
+}
+
+const wipeoutClosureGroup = "{DWGCONV_WIPEOUT_CLOSURE"
+
+func needsWipeoutClosure(b *dwg.Image) bool {
+	v := b.ClipVerts
+	return b.ClipBndType == 2 && len(v) >= 3 && v[0] != v[len(v)-1]
 }
 
 // proxy handle group by reference code: soft pointer 330, hard pointer 340, soft owner 350, hard owner 360.
@@ -169,16 +200,44 @@ func cProxyEntity(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.ProxyEntity) {
 	id := int32(498)
 	m.Int32(90, &id)
 	m.Int32(91, &b.ClassID)
-	if (!m.Reading() && b.NStrBits > 0) || (m.Reading() && m.Has(162)) {
+	if !m.Reading() || m.Has(161) {
+		ver, maint := b.Version, b.MaintVersion
+		if !x.d.Version.R2018 {
+			ver, maint = b.DrawingFmt&0xffff, int32(uint32(b.DrawingFmt)>>16)
+		}
+		m.Int32(71, &ver)
+		m.Int32(97, &maint)
+		m.Bool(70, &b.OrigDXF)
+		x.entityGraphics(m, o)
+		p := *b
+		if !m.Reading() && !x.d.Version.R2007 && ver >= 27 && !b.OrigDXF {
+			p.UnpackProxyStrings()
+		}
+		proxyPayload(m, x, &p.DataBits, &p.NDataBits, &p.StrBits, &p.NStrBits, &p.Handles)
+		if m.Reading() {
+			if x.d.Version.R2018 {
+				p.Version, p.MaintVersion = ver, maint
+			} else {
+				p.DrawingFmt = maint<<16 | ver&0xffff
+			}
+			pack := p.NStrBits > 0 || (ver >= 27 && !p.OrigDXF &&
+				!slices.Contains(m.Record().Groups, dxf.Group{Code: 102, Value: unframedProxyGroup}))
+			if !x.d.Version.R2007 && pack && x.importErr == nil {
+				p.PackProxyStrings()
+			}
+			*b = p
+		}
+		return
+	}
+	// Read the group 92/93 representation used by older writers.
+	if m.Has(162) {
 		n := int32(b.NStrBits)
 		m.Int32(162, &n)
 		m.Binary(311, &b.StrBits)
-		if m.Reading() {
-			if n < 0 || (int64(n)+7)/8 != int64(len(b.StrBits)) {
-				x.importErr = fmt.Errorf("proxy entity %X: invalid string stream length %d", o.Handle, n)
-			}
-			b.NStrBits = int(n)
+		if n < 0 || (int64(n)+7)/8 != int64(len(b.StrBits)) {
+			x.importErr = fmt.Errorf("proxy entity %X: invalid string stream length %d", o.Handle, n)
 		}
+		b.NStrBits = int(n)
 	}
 	g := o.Ent.Graphic
 	gn := int32(len(g))
@@ -192,25 +251,19 @@ func cProxyEntity(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.ProxyEntity) {
 	if nb > 0 {
 		m.Binary(310, &data)
 	}
-	if !m.Reading() {
-		for i := range b.Handles {
-			x.HandleRef(m, cProxyRefGroup[b.Handles[i].Code], &b.Handles[i], b.Handles[i].Code)
-		}
-	} else {
-		for len(m.Rest()) > 0 {
-			gr := m.Rest()[0]
-			var code byte
-			for k, v := range cProxyRefGroup {
-				if v == gr.Code {
-					code = k
-				}
+	for len(m.Rest()) > 0 {
+		gr := m.Rest()[0]
+		var code byte
+		for k, v := range cProxyRefGroup {
+			if v == gr.Code {
+				code = k
 			}
-			if code == 0 {
-				break
-			}
-			m.Seek(m.Pos() + 1)
-			b.Handles = append(b.Handles, dwg.Ref{Code: code, H: gr.Handle()})
 		}
+		if code == 0 {
+			break
+		}
+		m.Seek(m.Pos() + 1)
+		b.Handles = append(b.Handles, dwg.Ref{Code: code, H: gr.Handle()})
 	}
 	end := int32(0)
 	m.Int32(94, &end)
@@ -221,10 +274,8 @@ func cProxyEntity(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.ProxyEntity) {
 		m.Int32(95, &b.DrawingFmt)
 	}
 	m.Bool(70, &b.OrigDXF)
-	if m.Reading() {
-		o.Ent.Graphic, o.Ent.HasGraphic = g, len(g) > 0
-		b.DataBits, b.NDataBits = data, int(nb)
-	}
+	o.Ent.Graphic, o.Ent.HasGraphic = g, len(g) > 0
+	b.DataBits, b.NDataBits = data, int(nb)
 }
 
 // formatGUID writes the 16 stored bytes (mixed-endian: Data1-3 little-endian) as {8-4-4-4-12}.

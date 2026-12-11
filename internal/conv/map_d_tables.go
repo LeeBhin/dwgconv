@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf16"
@@ -48,7 +49,7 @@ func init() {
 	register("LTYPE", 0x39, dLtype)
 	register("STYLE", 0x35, dStyle)
 	register("APPID", 0x43, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.AppID) {
-		dRecord(m, &b.TableEntry, "AcDbRegAppTableRecord", 0)
+		dAliasedRecord(m, x, o, &b.TableEntry, "AcDbRegAppTableRecord", appIDNameGroup, 0)
 		if m.Reading() {
 			b.Unknown = 0
 		}
@@ -89,6 +90,22 @@ func dRecord(m *dxf.Mapper, e *dwg.TableEntry, subclass string, extra int16) int
 		e.Xdep = f&16 != 0
 	}
 	return f
+}
+
+// dAliasedRecord keeps the original DWG name when its DXF alias is unedited.
+func dAliasedRecord(m *dxf.Mapper, x *ctx, o *dwg.Object, e *dwg.TableEntry, subclass, group string, flags int16) int16 {
+	entry := *e
+	if !m.Reading() {
+		if alias, ok := x.names[o.Handle]; ok {
+			entry.Name = alias
+		}
+	}
+	flags = dRecord(m, &entry, subclass, flags)
+	if m.Reading() {
+		*e = entry
+		e.Name = storedSymbolName(m.Record(), group, entry.Name)
+	}
+	return flags
 }
 
 // CMC color methods (high byte of the R2004+ RGB value).
@@ -181,17 +198,7 @@ func dLayer(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Layer) {
 	if !m.Reading() {
 		f70 = b.Flags&1 | (b.Flags&4)>>1 | (b.Flags&8)>>1
 	}
-	entry := b.TableEntry
-	if !m.Reading() {
-		if alias, ok := x.names[o.Handle]; ok {
-			entry.Name = alias
-		}
-	}
-	f70 = dRecord(m, &entry, "AcDbLayerTableRecord", f70)
-	if m.Reading() {
-		b.TableEntry = entry
-		b.Name = storedSymbolName(m.Record(), duplicateLayerGroup, entry.Name)
-	}
+	f70 = dAliasedRecord(m, x, o, &b.TableEntry, "AcDbLayerTableRecord", duplicateLayerGroup, f70)
 	off := b.Flags&2 != 0
 	dColor(m, &b.Color, 62, off)
 	if m.Reading() {
@@ -201,6 +208,10 @@ func dLayer(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Layer) {
 	x.NameRef(m, 6, &b.Ltype, "LTYPE", 5)
 	plot := b.Flags&16 != 0
 	if !m.Reading() {
+		// DXF readers require the reserved Defpoints layer to be nonplotting.
+		if strings.EqualFold(x.names[o.Handle], "Defpoints") {
+			plot = false
+		}
 		if !plot {
 			m.Bool(290, &plot)
 		}
@@ -208,6 +219,10 @@ func dLayer(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Layer) {
 		plot = true
 		if m.Has(290) {
 			m.Bool(290, &plot)
+			name, _ := m.Record().Value(2)
+			if !plot && strings.EqualFold(name, "Defpoints") && slices.Contains(m.Record().Groups, dxf.Group{Code: 102, Value: defpointsPlotGroup}) {
+				plot = true
+			}
 		}
 	}
 	lw := lineweightToDXF(byte(b.Flags>>5) & 0x1F)
@@ -404,6 +419,11 @@ func dStyle(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Style) {
 		}
 		if b.IsShapeFile && b.Name == "" {
 			b.Name = groupString(m.Record().Groups, shapeStyle)
+			groups := m.Record().Groups
+			i := slices.Index(groups, dxf.Group{Code: 102, Value: shapeStyleXrefGroup})
+			if i >= 0 && i+2 < len(groups) && groups[i+1].Code == 340 && groups[i+2] == (dxf.Group{Code: 102, Value: "}"}) {
+				b.XrefBlock = dwg.Ref{Code: 5, H: groups[i+1].Handle()}
+			}
 		}
 	}
 	m.Float(40, &b.FixedHeight)

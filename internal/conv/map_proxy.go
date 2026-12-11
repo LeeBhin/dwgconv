@@ -10,6 +10,7 @@ import (
 
 const nativeProxyGroup = "{DWGCONV_PROXY_OBJECT"
 const nativeProxyEntityGroup = "{DWGCONV_PROXY_ENTITY"
+const unframedProxyGroup = "{DWGCONV_UNFRAMED_PROXY"
 
 func groupString(groups []dxf.Group, marker string) string {
 	i := slices.Index(groups, dxf.Group{Code: 102, Value: marker})
@@ -91,6 +92,9 @@ func init() {
 		if m.Reading() {
 			o.Type = int(cls)
 		}
+		if o.IsEntity {
+			x.entityGraphics(m, o)
+		}
 		proxyPayload(m, x, &b.Data, &b.DataBits, &b.Str, &b.StrBits, &b.Handles)
 	})
 	mp.name = func(o *dwg.Object) string {
@@ -107,7 +111,8 @@ func init() {
 		_, raw := r.Value(161)
 		typ := int((dxf.Group{Value: c}).Int())
 		return raw && (typ >= 500 || dwg.IsOpaqueFixedType(typ)) &&
-			!slices.Contains(r.Groups, dxf.Group{Code: 102, Value: nativeProxyGroup})
+			!slices.Contains(r.Groups, dxf.Group{Code: 102, Value: nativeProxyGroup}) &&
+			!slices.Contains(r.Groups, dxf.Group{Code: 102, Value: nativeProxyEntityGroup})
 	}
 	// the data bits are in the drawing format named by 71; only restorable into that same version
 	mp.accept = func(x *ctx, r *dxf.Record) bool {

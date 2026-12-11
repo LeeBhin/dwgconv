@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"unicode"
 
 	"github.com/LeeBhin/dwgconv/internal/dwg"
 	"github.com/LeeBhin/dwgconv/internal/dxf"
@@ -23,6 +24,8 @@ type ctx struct {
 	byName map[string]map[string]uint64 // DXF table -> upper(name) -> handle
 	ms, ps uint64                       // *Model_Space / *Paper_Space block records
 	hdr    *dwg.Header
+	// firstTextStyle is the first non-shape record in the STYLE table.
+	firstTextStyle uint64
 	// measurement is $MEASUREMENT (stored in AcDb:Template, not the header).
 	measurement int16
 	// outVersion is the DWG version being written (import only).
@@ -117,6 +120,15 @@ func (x *ctx) addName(table, name string, h uint64) {
 // nameKey is the lookup key of a table record name: case-insensitive, \U+XXXX escapes resolved.
 func nameKey(name string) string { return strings.ToUpper(dxf.UnescapeU(name)) }
 
+// Named table entries may contain an internal xref separator. Anonymous block
+// names are assigned separately by numberBlockNames.
+func validTableName(name string) bool {
+	name = dxf.UnescapeU(name)
+	return name != "" && name == strings.TrimSpace(name) &&
+		!strings.HasPrefix(name, "|") && !strings.HasSuffix(name, "|") &&
+		!strings.ContainsAny(name, "<>/\\\":;?*,=\x60") && strings.IndexFunc(name, unicode.IsControl) < 0
+}
+
 // DWG uses handles for layer, block and text style references. DXF uses names. Keep the
 // first table entry under its original name (especially layer 0) and give
 // later duplicates an unambiguous name throughout the DXF.
@@ -130,6 +142,10 @@ func (x *ctx) disambiguateSymbolNames() {
 			table, prefix = "LAYER", "DWGCONV_LAYER_"
 		case 0x34:
 			table, prefix = "STYLE", "DWGCONV_STYLE_"
+		case 0x42:
+			table, prefix = "APPID", "DWGCONV_APPID_"
+		case 0x44:
+			table, prefix = "DIMSTYLE", "DWGCONV_DIMSTYLE_"
 		default:
 			continue
 		}
@@ -139,11 +155,16 @@ func (x *ctx) disambiguateSymbolNames() {
 			if record == nil || record.Type != o.Type+1 {
 				continue
 			}
-			if style, ok := record.Body.(*dwg.Style); ok && style.IsShapeFile {
-				continue
+			if style, ok := record.Body.(*dwg.Style); ok {
+				if style.IsShapeFile {
+					continue
+				}
+				if x.firstTextStyle == 0 {
+					x.firstTextStyle = r.H
+				}
 			}
 			name, ok := entryName(record)
-			if !ok || name == "" || x.names[r.H] != name {
+			if !ok || x.names[r.H] != name {
 				continue
 			}
 			// numberBlockNames already assigned the anonymous and paper space names.
@@ -151,12 +172,20 @@ func (x *ctx) disambiguateSymbolNames() {
 				continue
 			}
 			key := nameKey(name)
-			if h := first[key]; h == 0 || h == r.H {
+			trimmed := strings.TrimSpace(name)
+			validName := validTableName(name)
+			if h := first[key]; validName && (h == 0 || h == r.H) {
 				first[key] = r.H
 				x.byName[table][key] = r.H
 				continue
 			}
-			alias := fmt.Sprintf("%s%s%X", name[:strings.LastIndexByte(name, '|')+1], prefix, r.H)
+			alias := fmt.Sprintf("%s%X", prefix, r.H)
+			if i := strings.LastIndexByte(name, '|'); i > 0 && validTableName(name[:i]) {
+				alias = name[:i+1] + alias
+			}
+			if !validName && validTableName(trimmed) && x.byName[table][nameKey(trimmed)] == 0 {
+				alias = trimmed
+			}
 			for x.byName[table][nameKey(alias)] != 0 {
 				alias += "_"
 			}
@@ -198,18 +227,16 @@ func (x *ctx) NameRef(m *dxf.Mapper, code int, r *dwg.Ref, table string, refCode
 	}
 }
 
-// NameRefDef is NameRef where the record named def is implied when the group is absent (e.g. STANDARD).
-func (x *ctx) NameRefDef(m *dxf.Mapper, code int, r *dwg.Ref, table string, refCode byte, def string) {
-	dh := x.byName[table][nameKey(def)]
-	if !m.Reading() {
-		if r.H == dh {
-			return
-		}
-		x.NameRef(m, code, r, table, refCode)
+// Autodesk readers interpret omitted text styles using the default STYLE record.
+// A separate record named Standard therefore needs its own explicit reference.
+func (x *ctx) textStyleRef(m *dxf.Mapper, r *dwg.Ref) {
+	standard := x.byName["STYLE"]["STANDARD"]
+	if m.Reading() {
+		*r = dwg.Ref{Code: 5, H: standard} // older exports omit group 7 for Standard
+	} else if r.H == standard && r.H == x.firstTextStyle {
 		return
 	}
-	*r = dwg.Ref{Code: refCode, H: dh}
-	x.NameRef(m, code, r, table, refCode)
+	x.NameRef(m, 7, r, "STYLE", 5)
 }
 
 // HandleRef binds a handle reference written as hex (330/340/350/360...).

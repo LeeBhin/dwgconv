@@ -164,25 +164,39 @@ func (x *ctx) entityCommon(m *dxf.Mapper, o *dwg.Object) {
 	}
 	// AC1032 stores a cached representation in AcDbEntity group 160; older
 	// DXFs use 92. A fixed proxy entity has its own graphics field instead.
-	if o.Type != 0x1f2 {
-		if !m.Reading() && e.HasGraphic {
+	if o.Type == 0x1f2 {
+		return // fixed AcDbProxyEntity binds graphics alongside its data
+	}
+	if m.Reading() {
+		graphics := dxf.NewReadMapper(m.Record())
+		graphics.Subclass("AcDbEntity")
+		x.entityGraphics(graphics, o) // includes legacy proxy records
+	} else if _, rawProxy := o.Body.(*dwg.RawBody); !rawProxy {
+		x.entityGraphics(m, o)
+	}
+}
+
+func (x *ctx) entityGraphics(m *dxf.Mapper, o *dwg.Object) {
+	e := o.Ent
+	if !m.Reading() {
+		if e.HasGraphic {
 			m.Writer().Int(160, int64(len(e.Graphic)))
 			m.Writer().Binary(310, e.Graphic)
-		} else if m.Reading() {
-			graphics := dxf.NewReadMapper(m.Record())
-			graphics.Subclass("AcDbEntity")
-			code := 160
-			if !graphics.Has(code) {
-				code = 92
-			}
-			if graphics.Has(code) {
-				n := graphics.Count(code, 0)
-				graphics.Binary(310, &e.Graphic)
-				e.HasGraphic = true
-				if n != len(e.Graphic) {
-					x.importErr = fmt.Errorf("entity %X: expected %d proxy graphics bytes, found %d", o.Handle, n, len(e.Graphic))
-				}
-			}
+		}
+		return
+	}
+	code := 160
+	if !m.Has(code) {
+		code = 92
+	}
+	if m.Has(code) {
+		n := m.Count(code, 0)
+		e.HasGraphic = true
+		if n > 0 {
+			m.Binary(310, &e.Graphic)
+		}
+		if n != len(e.Graphic) {
+			x.importErr = fmt.Errorf("entity %X: expected %d proxy graphics bytes, found %d", o.Handle, n, len(e.Graphic))
 		}
 	}
 }
@@ -325,8 +339,8 @@ func (x *ctx) xdata(m *dxf.Mapper, o *dwg.Object) {
 			if foldedApps[strings.ToUpper(app)] {
 				continue
 			}
-			if _, mtext := o.Body.(*dwg.MText); mtext && strings.EqualFold(app, "ACAD") {
-				gs = dropACADBlocks(gs)
+			if b, mtext := o.Body.(*dwg.MText); mtext && strings.EqualFold(app, "ACAD") {
+				gs = x.dropFoldedMTextData(gs, o, b)
 				if len(gs) == 0 {
 					continue
 				}
@@ -385,13 +399,17 @@ var foldedApps = map[string]bool{"ACDBATTR": true, "ACDBSAVEDBYOBJECTVERSION": t
 // foldedACADBlocks are ACAD xdata blocks that DXF carries as MTEXT groups (46, 101 Embedded Object).
 var foldedACADBlocks = []string{"ACAD_MTEXT_DEFINED_HEIGHT", "ACAD_MTEXT_COLUMN_INFO"}
 
-// dropACADBlocks removes the folded NAME_BEGIN ... NAME_END blocks from ACAD xdata.
-func dropACADBlocks(gs []dxf.Group) []dxf.Group {
+// dropFoldedMTextData removes only the ACAD blocks emitted as native DXF fields.
+func (x *ctx) dropFoldedMTextData(gs []dxf.Group, o *dwg.Object, b *dwg.MText) []dxf.Group {
+	keepColumns := mtextColumns(x, o, b).keepLegacy(b)
 	out := gs[:0:0]
 	for i := 0; i < len(gs); i++ {
 		g := gs[i]
 		folded := false
 		for _, n := range foldedACADBlocks {
+			if keepColumns && n == "ACAD_MTEXT_COLUMN_INFO" {
+				continue
+			}
 			if g.Code == 1000 && g.Value == n+"_BEGIN" {
 				for j := i + 1; j < len(gs); j++ {
 					if gs[j].Code == 1000 && gs[j].Value == n+"_END" {

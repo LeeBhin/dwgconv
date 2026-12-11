@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 	"reflect"
+	"slices"
 
 	"github.com/LeeBhin/dwgconv/internal/dwg"
 	"github.com/LeeBhin/dwgconv/internal/dxf"
@@ -17,13 +18,13 @@ func init() {
 		m.Point3(10, &b.Center)
 		m.Float(40, &b.Width)
 		m.Float(41, &b.Height)
-		// 68 status and 69 id are not stored in DWG: id = order among the viewports of the same layout.
-		id := int16(cViewportID(x, o))
-		st := id
-		if b.StatusFlags&0x20000 != 0 {
-			st = 0
+		var id, status int16
+		if !m.Reading() {
+			id, status = x.viewportNumbers(o, b)
 		}
-		m.Int16(68, &st)
+		if m.Reading() || status > 0 {
+			m.Int16(68, &status)
+		}
 		m.Int16(69, &id)
 		m.Point2(12, &b.ViewCenter)
 		m.Point2(13, &b.SnapBase)
@@ -146,15 +147,35 @@ func cRefList(m *dxf.Mapper, x *ctx, code int, refs *[]dwg.Ref, refCode byte) {
 	}
 }
 
-// cViewportID numbers the viewports of a layout (same owner) in handle order, starting at 1.
-func cViewportID(x *ctx, o *dwg.Object) int {
-	id := 1
-	for _, p := range x.d.Objects {
-		if p.Type == 0x22 && p != o && p.Owner.H == o.Owner.H && p.Ent != nil && p.Ent.EntMode == o.Ent.EntMode && p.Handle < o.Handle {
-			id++
+// Viewport IDs follow layout block order; the first viewport is paper space.
+// Group 68 puts the active viewport first in the stacking order.
+func (x *ctx) viewportNumbers(o *dwg.Object, v *dwg.ViewportEnt) (id, status int16) {
+	if v.StatusFlags&0x20000 != 0 {
+		return -1, 0
+	}
+	owner := x.blockOwner[o.Handle]
+	views := x.blockViewports(owner)
+	index := slices.Index(views, dwg.Ref{Code: 4, H: o.Handle})
+	if index < 0 {
+		return 1, 1
+	}
+	id = int16(index + 1)
+	block := x.d.ByHandle[owner].Body.(*dwg.BlockHeader)
+	if obj := x.d.ByHandle[block.Layout.H]; obj != nil {
+		if layout, ok := obj.Body.(*dwg.Layout); ok {
+			if layout.LastViewport.H == 0 {
+				return -1, 0
+			}
+			active := slices.Index(views, dwg.Ref{Code: 4, H: layout.LastViewport.H})
+			switch {
+			case active == index:
+				return id, 1
+			case active > index:
+				return id, id + 1
+			}
 		}
 	}
-	return id
+	return id, id
 }
 
 // cDefaultVisualStyle finds the "2dWireframe" entry of the ACAD_VISUALSTYLE dictionary,

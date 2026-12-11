@@ -116,6 +116,11 @@ func (x *ctx) headerValue(v any, e dwg.HeaderDXFVar) []string {
 	case dwg.CmColor:
 		return []string{strconv.Itoa(int(dCmcACI(&t)))}
 	case dwg.Ref:
+		// A missing current text style lets the DXF reader select its default.
+		// An explicitly empty group 7 makes Autodesk reject the drawing.
+		if e.Name == "$TEXTSTYLE" && t.H == 0 {
+			return nil
+		}
 		c := e.Codes[0]
 		if c == 5 || c >= 300 {
 			return []string{strings.ToUpper(strconv.FormatUint(t.H, 16))}

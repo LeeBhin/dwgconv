@@ -247,6 +247,51 @@ func TestMTextHeightAndMaterialDataShareOneApplication(t *testing.T) {
 	}
 }
 
+func TestBottomAlignedLegacyMTextColumn(t *testing.T) {
+	x := newCtx(dwg.NewDocument("AC1024", 30))
+	x.addName("APPID", "ACAD", 12)
+	b := &dwg.MText{Value: "P-123", RectWidth: 2, TextHeight: 1, ExtWidth: 3, ExtHeight: 1.2, Attachment: 7,
+		DrawingDir: 5, XAxis: [3]float64{1, 0, 0}, Extrusion: [3]float64{0, 0, 1}}
+	o := &dwg.Object{Type: 0x2c, Handle: 20, IsEntity: true, Ent: &dwg.EntityCommon{}, Body: b}
+	data := []dxf.Group{g70(75), g70(2), g70(79), g70(0), g70(76), g70(1), g70(78), g70(0),
+		g70(48), g40(2), g70(49), g40(1), g70(50), g70(1), g40(0)}
+	addACADBlock(x, o, "ACAD_MTEXT_COLUMN_INFO", data)
+	r := fidelityRecord(t, x, o)
+	if _, embedded := r.Value(101); embedded || !slices.Contains(r.Groups, dxf.Group{Code: 1000, Value: "ACAD_MTEXT_COLUMN_INFO_BEGIN"}) {
+		t.Fatal("a zero-height legacy column was expanded into a native column")
+	}
+	for _, version := range []string{"AC1024", "AC1032"} {
+		target := newCtx(dwg.NewDocument(version, 30))
+		target.addName("APPID", "ACAD", 12)
+		got := target.importRecord(r, true)
+		text := got.Body.(*dwg.MText)
+		if text.RectWidth != b.RectWidth || text.ExtWidth != b.ExtWidth || text.ExtHeight != b.ExtHeight ||
+			!slices.Equal(acadBlock(target, got, "ACAD_MTEXT_COLUMN_INFO"), data) {
+			t.Fatalf("%s lost the original sizes or column settings", version)
+		}
+		out := fidelityRecord(t, target, got)
+		_, embedded := out.Value(101)
+		_, width := out.Value(42)
+		_, height := out.Value(43)
+		if embedded || !width || !height {
+			t.Fatalf("%s changed the column representation on the next export", version)
+		}
+	}
+	o.EED = nil
+	data[len(data)-1] = g40(5)
+	addACADBlock(x, o, "ACAD_MTEXT_COLUMN_INFO", data)
+	if _, embedded := fidelityRecord(t, x, o).Value(101); embedded {
+		t.Fatal("a single legacy column with a positive height was expanded")
+	}
+	o.EED = nil
+	data[5], data[len(data)-2] = g70(2), g70(2)
+	data = append(data, g40(7))
+	addACADBlock(x, o, "ACAD_MTEXT_COLUMN_INFO", data)
+	if _, embedded := fidelityRecord(t, x, o).Value(101); !embedded {
+		t.Fatal("a multicolumn layout lost its native DXF representation")
+	}
+}
+
 func TestDuplicateLayerNamesKeepEntityReferences(t *testing.T) {
 	d := dwg.NewDocument("AC1032", 30)
 	control := &dwg.TableControl{Entries: []dwg.Ref{{H: 12}, {H: 10}, {H: 11}}}
@@ -293,6 +338,36 @@ func TestDuplicateLayerNamesKeepEntityReferences(t *testing.T) {
 	}
 	if v := y.importRecord(dup, false).Body.(*dwg.Layer).Name; v != "Edited" {
 		t.Fatalf("ignored edited layer name %q", v)
+	}
+}
+
+func TestViewportIDsFollowLayoutBlockOrder(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	d.Add(&dwg.Object{Handle: 10, Type: 0x31, Body: &dwg.BlockHeader{Layout: dwg.Ref{H: 40}, Entities: []dwg.Ref{{H: 30}, {H: 17}, {H: 15}, {H: 25}}}})
+	d.Add(&dwg.Object{Handle: 11, Type: 0x31, Body: &dwg.BlockHeader{Layout: dwg.Ref{H: 41}, Entities: []dwg.Ref{{H: 20}}}})
+	d.Add(&dwg.Object{Handle: 12, Type: 0x31, Body: &dwg.BlockHeader{Layout: dwg.Ref{H: 42}, Entities: []dwg.Ref{{H: 21}}}})
+	d.Add(&dwg.Object{Handle: 40, Type: 0x52, Body: &dwg.Layout{LastViewport: dwg.Ref{H: 15}}})
+	d.Add(&dwg.Object{Handle: 41, Type: 0x52, Body: &dwg.Layout{LastViewport: dwg.Ref{H: 20}}})
+	d.Add(&dwg.Object{Handle: 42, Type: 0x52, Body: &dwg.Layout{}})
+	d.Add(&dwg.Object{Handle: 17, Type: 0x13, Body: &dwg.Line{}})
+	for _, h := range []uint64{15, 20, 21, 25, 30} {
+		view := &dwg.ViewportEnt{}
+		if h == 25 {
+			view.StatusFlags = 0x20000 // switched off
+		}
+		d.Add(&dwg.Object{Handle: h, Type: 0x22, IsEntity: true, Ent: &dwg.EntityCommon{EntMode: 1}, Body: view})
+	}
+	x := newCtx(d)
+	for _, tc := range []struct {
+		handle     uint64
+		id, status string
+	}{{30, "1", "2"}, {15, "2", "1"}, {25, "-1", ""}, {20, "1", "1"}, {21, "-1", ""}} {
+		r := fidelityRecord(t, x, d.ByHandle[tc.handle])
+		id, _ := r.Value(69)
+		status, _ := r.Value(68)
+		if strings.TrimSpace(id) != tc.id || strings.TrimSpace(status) != tc.status {
+			t.Errorf("viewport %X: id/status %s/%s, want %s/%s", tc.handle, id, status, tc.id, tc.status)
+		}
 	}
 }
 
@@ -383,6 +458,38 @@ func TestShapeFileDoesNotReplaceTheTextStyleWithTheSameName(t *testing.T) {
 	back := x.importRecord(record, false).Body.(*dwg.Style)
 	if back.Name != "STANDARD" || back.FontName != "symbols.shx" || !back.IsShapeFile {
 		t.Fatalf("shape file changed: %+v", back)
+	}
+}
+
+func TestStandardTextStyleInDXF(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		entries  []dwg.Ref
+		explicit bool
+	}{
+		{"default record", []dwg.Ref{{H: 10}, {H: 11}}, false},
+		{"separate record", []dwg.Ref{{H: 11}, {H: 10}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := dwg.NewDocument("AC1032", 30)
+			d.Add(&dwg.Object{Type: 0x34, Handle: 1, Body: &dwg.TableControl{Entries: tc.entries}})
+			d.Add(&dwg.Object{Type: 0x35, Handle: 10, Body: &dwg.Style{TableEntry: dwg.TableEntry{Name: "Standard"}}})
+			d.Add(&dwg.Object{Type: 0x35, Handle: 11, Body: &dwg.Style{TableEntry: dwg.TableEntry{Name: "Notes"}}})
+			x := newCtx(d)
+			for _, body := range []dwg.Body{&dwg.Text{}, &dwg.MText{}, &dwg.Attrib{}, &dwg.Attdef{}} {
+				*entityTextStyle(body) = dwg.Ref{Code: 5, H: 10}
+				o := &dwg.Object{Handle: 20, IsEntity: true, Ent: &dwg.EntityCommon{}, Body: body}
+				r := fidelityRecord(t, x, o)
+				if name, ok := r.Value(7); ok != tc.explicit || (ok && name != "Standard") {
+					t.Errorf("%s exported text style %q, want explicit=%t", r.Type, name, tc.explicit)
+				}
+				// Older DXFs from this writer omit group 7 for Standard.
+				r.Groups = slices.DeleteFunc(r.Groups, func(g dxf.Group) bool { return g.Code == 7 })
+				if got := entityTextStyle(x.importRecord(r, true).Body).H; got != 10 {
+					t.Errorf("%s with omitted style resolved to handle %X", r.Type, got)
+				}
+			}
+		})
 	}
 }
 
@@ -483,6 +590,71 @@ func TestUnjustifiedAttributeKeepsItsStoredAlignmentPoint(t *testing.T) {
 	}
 }
 
+func TestAttributeAlignmentCoordinates(t *testing.T) {
+	x := newCtx(dwg.NewDocument("AC1032", 30))
+	for _, tc := range []struct {
+		name          string
+		normal, world [3]float64
+	}{
+		{"mirrored", [3]float64{0, 0, -1}, [3]float64{-2, 3, -4}},
+		{"tilted", [3]float64{0, 0.6, 0.8}, [3]float64{-2, 0, 5}},
+		{"near pole", [3]float64{1, 0, 100}, [3]float64{204 / math.Sqrt(10001), 3, 398 / math.Sqrt(10001)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, typ := range []int{2, 3} {
+				a := dwg.AttribCommon{TextCommon: dwg.TextCommon{Insertion: [2]float64{1, 3}, Alignment: [2]float64{2, 3}, HAlign: 1, Height: 1, WidthFact: 1, Elevation: 4, Extrusion: tc.normal}}
+				obj := &dwg.Object{Handle: 11, Type: typ, IsEntity: true, Ent: &dwg.EntityCommon{}}
+				tail := "AcDbAttribute"
+				obj.Body = &dwg.Attrib{AttribCommon: a}
+				if typ == 3 {
+					tail, obj.Body = "AcDbAttributeDefinition", &dwg.Attdef{AttribCommon: a}
+				}
+				rec := fidelityRecord(t, x, obj)
+				reader := dxf.NewReadMapper(rec)
+				for _, part := range []struct {
+					name string
+					want [3]float64
+				}{{"AcDbText", [3]float64{2, 3, 4}}, {tail, tc.world}} {
+					reader.Subclass(part.name)
+					if !reader.Has(11) {
+						t.Fatalf("%s has no alignment", part.name)
+					}
+					var got [3]float64
+					reader.Point3(11, &got)
+					for i, v := range got {
+						if math.Abs(v-part.want[i]) > 1e-12 {
+							t.Fatalf("%s point %v, want %v", part.name, got, part.want)
+						}
+					}
+				}
+				read := func(r *dxf.Record) [2]float64 {
+					o := x.importRecord(r, true)
+					if typ == 3 {
+						return o.Body.(*dwg.Attdef).Alignment
+					}
+					return o.Body.(*dwg.Attrib).Alignment
+				}
+				if got := read(rec); got != a.Alignment {
+					t.Fatalf("changed stored alignment %v", got)
+				}
+				at := slices.IndexFunc(rec.Groups, func(g dxf.Group) bool { return g.Code == 11 })
+				// Earlier exports duplicated the plane coordinates in both subclasses.
+				previous := *rec
+				previous.Groups = slices.Clone(rec.Groups)
+				copy(previous.Groups[reader.Pos()-3:reader.Pos()], rec.Groups[at:at+3])
+				if got := read(&previous); got != a.Alignment {
+					t.Fatalf("legacy duplicate alignment %v", got)
+				}
+				// Third-party DXFs can supply just the trailing world-space point.
+				rec.Groups = slices.Delete(rec.Groups, at, at+3)
+				if got := read(rec); math.Hypot(got[0]-2, got[1]-3) > 1e-12 {
+					t.Fatalf("world-only alignment %v", got)
+				}
+			}
+		})
+	}
+}
+
 func TestExternalSymbolTableReferences(t *testing.T) {
 	d := dwg.NewDocument("AC1032", 30)
 	for i, name := range []string{"Plant", "Plant|Unit", "Local"} {
@@ -533,6 +705,26 @@ func TestAnonymousBlockNamesAgreeWithTheirReferences(t *testing.T) {
 		recordName, _ := f.Section("TABLES").Records[0].Value(2)
 		if x.names[h] != want || recordName != want || x.byName["BLOCK_RECORD"][want] != h {
 			t.Fatalf("handle %X: block record %q, reference name %q, want %q", h, recordName, x.names[h], want)
+		}
+	}
+}
+
+func TestMTextColumnAttachmentMatchesTheText(t *testing.T) {
+	x := newCtx(dwg.NewDocument("AC1032", 30))
+	b := &dwg.MText{Value: "First\\PSecond", TextHeight: 2, NotAnnotative: true, ColType: 2, ColCount: 1, ColHeights: []float64{-6}}
+	o := &dwg.Object{Type: 0x2c, Handle: 20, IsEntity: true, Ent: &dwg.EntityCommon{}, Body: b}
+	for attach := int16(1); attach <= 9; attach++ {
+		b.Attachment = attach
+		r := fidelityRecord(t, x, o)
+		i := slices.Index(r.Groups, dxf.Group{Code: 101, Value: "Embedded Object"})
+		if i < 0 || i+1 >= len(r.Groups) || r.Groups[i+1].Code != 70 || r.Groups[i+1].Int() != int64(attach) {
+			t.Fatalf("missing embedded attachment %d", attach)
+		}
+		// Older DXFs can have a constant 1 here. Keep the main MTEXT attachment on import.
+		r.Groups[i+1].Value = "1"
+		got := x.importRecord(r, true).Body.(*dwg.MText)
+		if got.Attachment != attach || got.AAttachment != int32(attach) {
+			t.Fatalf("lost main attachment %d on import", attach)
 		}
 	}
 }

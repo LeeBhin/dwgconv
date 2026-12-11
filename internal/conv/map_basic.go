@@ -28,7 +28,7 @@ func init() {
 
 // textFields binds the AcDbText part shared by TEXT, ATTRIB and ATTDEF (vertical alignment excluded,
 // since ATTRIB/ATTDEF place it in their own subclass).
-func textFields(m *dxf.Mapper, x *ctx, t *dwg.TextCommon, attribute bool) {
+func textFields(m *dxf.Mapper, x *ctx, t *dwg.TextCommon, attribute bool) (hasLocalAlignment bool) {
 	m.Subclass("AcDbText")
 	m.FloatDef(39, &t.Thickness, 0)
 	ins := [3]float64{t.Insertion[0], t.Insertion[1], t.Elevation}
@@ -38,7 +38,7 @@ func textFields(m *dxf.Mapper, x *ctx, t *dwg.TextCommon, attribute bool) {
 	m.AngleDef(50, &t.Rotation, 0)
 	m.FloatDef(41, &t.WidthFact, 1)
 	m.AngleDef(51, &t.Oblique, 0)
-	x.NameRefDef(m, 7, &t.Style, "STYLE", 5, "Standard")
+	x.textStyleRef(m, &t.Style)
 	m.Int16Def(71, &t.Generation, 0)
 	m.Int16Def(72, &t.HAlign, 0)
 	al := [3]float64{t.Alignment[0], t.Alignment[1], t.Elevation}
@@ -48,6 +48,7 @@ func textFields(m *dxf.Mapper, x *ctx, t *dwg.TextCommon, attribute bool) {
 			m.Point3(11, &al)
 		}
 	} else if m.Has(11) {
+		hasLocalAlignment = true
 		m.Point3(11, &al)
 	}
 	m.Extrusion(&t.Extrusion)
@@ -56,6 +57,7 @@ func textFields(m *dxf.Mapper, x *ctx, t *dwg.TextCommon, attribute bool) {
 		t.Elevation = ins[2]
 		t.Alignment = [2]float64{al[0], al[1]}
 	}
+	return hasLocalAlignment
 }
 
 // textDataFlags derives the R2000+ TEXT DataFlags (§20.4.3) from the values: a set bit means "default, not stored".
