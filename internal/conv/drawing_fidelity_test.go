@@ -515,6 +515,71 @@ func TestUnjustifiedAttributeKeepsItsStoredAlignmentPoint(t *testing.T) {
 	}
 }
 
+func TestAttributeAlignmentCoordinates(t *testing.T) {
+	x := newCtx(dwg.NewDocument("AC1032", 30))
+	for _, tc := range []struct {
+		name          string
+		normal, world [3]float64
+	}{
+		{"mirrored", [3]float64{0, 0, -1}, [3]float64{-2, 3, -4}},
+		{"tilted", [3]float64{0, 0.6, 0.8}, [3]float64{-2, 0, 5}},
+		{"near pole", [3]float64{1, 0, 100}, [3]float64{204 / math.Sqrt(10001), 3, 398 / math.Sqrt(10001)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, typ := range []int{2, 3} {
+				a := dwg.AttribCommon{TextCommon: dwg.TextCommon{Insertion: [2]float64{1, 3}, Alignment: [2]float64{2, 3}, HAlign: 1, Height: 1, WidthFact: 1, Elevation: 4, Extrusion: tc.normal}}
+				obj := &dwg.Object{Handle: 11, Type: typ, IsEntity: true, Ent: &dwg.EntityCommon{}}
+				tail := "AcDbAttribute"
+				obj.Body = &dwg.Attrib{AttribCommon: a}
+				if typ == 3 {
+					tail, obj.Body = "AcDbAttributeDefinition", &dwg.Attdef{AttribCommon: a}
+				}
+				rec := fidelityRecord(t, x, obj)
+				reader := dxf.NewReadMapper(rec)
+				for _, part := range []struct {
+					name string
+					want [3]float64
+				}{{"AcDbText", [3]float64{2, 3, 4}}, {tail, tc.world}} {
+					reader.Subclass(part.name)
+					if !reader.Has(11) {
+						t.Fatalf("%s has no alignment", part.name)
+					}
+					var got [3]float64
+					reader.Point3(11, &got)
+					for i, v := range got {
+						if math.Abs(v-part.want[i]) > 1e-12 {
+							t.Fatalf("%s point %v, want %v", part.name, got, part.want)
+						}
+					}
+				}
+				read := func(r *dxf.Record) [2]float64 {
+					o := x.importRecord(r, true)
+					if typ == 3 {
+						return o.Body.(*dwg.Attdef).Alignment
+					}
+					return o.Body.(*dwg.Attrib).Alignment
+				}
+				if got := read(rec); got != a.Alignment {
+					t.Fatalf("changed stored alignment %v", got)
+				}
+				at := slices.IndexFunc(rec.Groups, func(g dxf.Group) bool { return g.Code == 11 })
+				// Earlier exports duplicated the plane coordinates in both subclasses.
+				previous := *rec
+				previous.Groups = slices.Clone(rec.Groups)
+				copy(previous.Groups[reader.Pos()-3:reader.Pos()], rec.Groups[at:at+3])
+				if got := read(&previous); got != a.Alignment {
+					t.Fatalf("legacy duplicate alignment %v", got)
+				}
+				// Third-party DXFs can supply just the trailing world-space point.
+				rec.Groups = slices.Delete(rec.Groups, at, at+3)
+				if got := read(rec); math.Hypot(got[0]-2, got[1]-3) > 1e-12 {
+					t.Fatalf("world-only alignment %v", got)
+				}
+			}
+		})
+	}
+}
+
 func TestExternalSymbolTableReferences(t *testing.T) {
 	d := dwg.NewDocument("AC1032", 30)
 	for i, name := range []string{"Plant", "Plant|Unit", "Local"} {

@@ -2,6 +2,7 @@ package conv
 
 import (
 	"bytes"
+	"math"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -12,15 +13,15 @@ import (
 
 func init() {
 	register("ATTRIB", 0x02, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Attrib) {
-		textFields(m, x, &b.TextCommon, true)
+		hasLocalAlignment := textFields(m, x, &b.TextCommon, true)
 		m.Subclass("AcDbAttribute")
-		attribFields(m, x, o, &b.AttribCommon)
+		attribFields(m, x, o, &b.AttribCommon, hasLocalAlignment)
 	})
 	register("ATTDEF", 0x03, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Attdef) {
-		textFields(m, x, &b.TextCommon, true)
+		hasLocalAlignment := textFields(m, x, &b.TextCommon, true)
 		m.Subclass("AcDbAttributeDefinition")
 		m.Str(3, &b.Prompt)
-		attribFields(m, x, o, &b.AttribCommon)
+		attribFields(m, x, o, &b.AttribCommon, hasLocalAlignment)
 	})
 	register("BLOCK", 0x04, func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Block) {
 		m.Subclass("AcDbBlockBegin")
@@ -137,7 +138,7 @@ func init() {
 }
 
 // attribFields binds the AcDbAttribute / AcDbAttributeDefinition tail shared by ATTRIB and ATTDEF.
-func attribFields(m *dxf.Mapper, x *ctx, o *dwg.Object, a *dwg.AttribCommon) {
+func attribFields(m *dxf.Mapper, x *ctx, o *dwg.Object, a *dwg.AttribCommon, hasLocalAlignment bool) {
 	m.Str(2, &a.Tag)
 	m.Byte(70, &a.Flags)
 	m.Int16Def(73, &a.FieldLength, 0)
@@ -154,8 +155,7 @@ func attribFields(m *dxf.Mapper, x *ctx, o *dwg.Object, a *dwg.AttribCommon) {
 	m.Int16(71, &typ)
 	var unk int16
 	m.Int16(72, &unk)
-	al := [3]float64{a.Alignment[0], a.Alignment[1], a.Elevation}
-	m.Point3(11, &al)
+	attributeAlignment(m, &a.TextCommon, hasLocalAlignment)
 	if !m.Reading() {
 		return
 	}
@@ -167,8 +167,57 @@ func attribFields(m *dxf.Mapper, x *ctx, o *dwg.Object, a *dwg.AttribCommon) {
 	} else {
 		attrLockToEED(x, o, lock)
 	}
-	a.Alignment = [2]float64{al[0], al[1]}
 	a.DataFlags = textDataFlags(&a.TextCommon)
+}
+
+// The trailing attribute alignment is in world coordinates. The AcDbText
+// alignment and the two coordinates stored in DWG are in the entity plane.
+func attributeAlignment(m *dxf.Mapper, t *dwg.TextCommon, hasLocalAlignment bool) {
+	if m.Reading() && !m.Has(11) {
+		return
+	}
+	axes := attributeAxes(t.Extrusion)
+	var world [3]float64
+	for i := range world {
+		world[i] = axes[0][i]*t.Alignment[0] + axes[1][i]*t.Alignment[1] + axes[2][i]*t.Elevation
+	}
+	m.Point3(11, &world)
+	// Prefer the explicit plane coordinates when both copies are present.
+	// This also reads older exports that repeated the local point here.
+	if m.Reading() && !hasLocalAlignment {
+		for i := range t.Alignment {
+			t.Alignment[i] = axes[i][0]*world[0] + axes[i][1]*world[1] + axes[i][2]*world[2]
+		}
+	}
+}
+
+// AutoCAD's arbitrary axis algorithm constructs an orthonormal frame from the extrusion.
+func attributeAxes(normal [3]float64) [3][3]float64 {
+	if normal[0] == 0 && normal[1] == 0 {
+		sign := 1.0
+		if normal[2] < 0 {
+			sign = -1
+		}
+		return [3][3]float64{{sign, 0, 0}, {0, 1, 0}, {0, 0, sign}}
+	}
+	length := math.Hypot(math.Hypot(normal[0], normal[1]), normal[2])
+	for i := range normal {
+		normal[i] /= length
+	}
+	x := [3]float64{-normal[1], normal[0], 0}
+	if math.Abs(normal[0]) < 1.0/64 && math.Abs(normal[1]) < 1.0/64 {
+		x = [3]float64{normal[2], 0, -normal[0]}
+	}
+	length = math.Hypot(math.Hypot(x[0], x[1]), x[2])
+	for i := range x {
+		x[i] /= length
+	}
+	y := [3]float64{
+		normal[1]*x[2] - normal[2]*x[1],
+		normal[2]*x[0] - normal[0]*x[2],
+		normal[0]*x[1] - normal[1]*x[0],
+	}
+	return [3][3]float64{x, y, normal}
 }
 
 // R2004 files keep the lock position in "AcDbAttr" xdata (1070 0, 1070 lock); ODA folds it into 280.
