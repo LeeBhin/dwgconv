@@ -17,6 +17,7 @@ const duplicateStyleGroup = "{DWGCONV_STYLE_NAME"
 const dimStyleNameGroup = "{DWGCONV_DIMSTYLE_NAME"
 const appIDNameGroup = "{DWGCONV_APPID_NAME"
 const shapeTextStyleGroup = "{DWGCONV_TEXT_SHAPE_STYLE"
+const shapeStyleXrefGroup = "{DWGCONV_SHAPE_STYLE_XREF"
 const duplicateBlockGroup = "{DWGCONV_BLOCK_NAME"
 const noDataStoreFlagGroup = "{DWGCONV_NO_ACDS_FLAG"
 
@@ -116,6 +117,12 @@ func (x *ctx) exportRecord(w *dxf.Writer, o *dwg.Object) bool {
 	case *dwg.Style:
 		if !b.IsShapeFile {
 			nativeName, group = b.Name, duplicateStyleGroup
+		} else if b.XrefBlock.H != 0 {
+			// A shape-file STYLE has no public DXF name from which to
+			// recover its native table reference.
+			w.Str(102, shapeStyleXrefGroup)
+			w.Handle(340, b.XrefBlock.H)
+			w.Str(102, "}")
 		}
 	case *dwg.Layer:
 		nativeName, group = b.Name, duplicateLayerGroup

@@ -419,6 +419,11 @@ func dStyle(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.Style) {
 		}
 		if b.IsShapeFile && b.Name == "" {
 			b.Name = groupString(m.Record().Groups, shapeStyle)
+			groups := m.Record().Groups
+			i := slices.Index(groups, dxf.Group{Code: 102, Value: shapeStyleXrefGroup})
+			if i >= 0 && i+2 < len(groups) && groups[i+1].Code == 340 && groups[i+2] == (dxf.Group{Code: 102, Value: "}"}) {
+				b.XrefBlock = dwg.Ref{Code: 5, H: groups[i+1].Handle()}
+			}
 		}
 	}
 	m.Float(40, &b.FixedHeight)

@@ -2,6 +2,7 @@ package conv
 
 import (
 	"bytes"
+	"math"
 	"slices"
 	"testing"
 
@@ -148,6 +149,63 @@ func TestInvalidSymbolNamesRoundTrip(t *testing.T) {
 	r = fidelityRecord(t, x, d.ByHandle[14])
 	if n, _ := r.Value(2); !validTableName(n) || storedSymbolName(r, duplicateLayerGroup, n) != "Equipment?" {
 		t.Fatal("invalid layer name or missing native value")
+	}
+}
+
+func TestObliqueDimensionsUseCommonSubclass(t *testing.T) {
+	x := newCtx(dwg.NewDocument("AC1032", 30))
+	for _, body := range []dwg.Body{&dwg.DimLinear{ExtLineRot: math.Pi / 2}, &dwg.DimAligned{ExtLineRot: math.Pi / 2}} {
+		typ := 0x15
+		if _, ok := body.(*dwg.DimAligned); ok {
+			typ = 0x16
+		}
+		o := &dwg.Object{Type: typ, Handle: 10, IsEntity: true, Ent: &dwg.EntityCommon{}, Body: body}
+		r := fidelityRecord(t, x, o)
+		m := dxf.NewReadMapper(r)
+		m.Subclass("AcDbDimension")
+		if !m.Has(52) {
+			t.Fatal("extension-line angle missing from AcDbDimension")
+		}
+		m.Subclass("AcDbAlignedDimension")
+		if m.Has(52) {
+			t.Fatal("extension-line angle repeated in the aligned subclass")
+		}
+		read := func() float64 {
+			switch dim := x.importRecord(r, true).Body.(type) {
+			case *dwg.DimLinear:
+				return dim.ExtLineRot
+			case *dwg.DimAligned:
+				return dim.ExtLineRot
+			}
+			t.Fatal("dimension type changed")
+			return 0
+		}
+		if read() != math.Pi/2 {
+			t.Fatal("canonical angle changed")
+		}
+		at := slices.IndexFunc(r.Groups, func(g dxf.Group) bool { return g.Code == 52 })
+		r.Groups = slices.Delete(r.Groups, at, at+1)
+		pos := slices.Index(r.Groups, dxf.Group{Code: 100, Value: "AcDbAlignedDimension"}) + 1
+		r.Groups = slices.Insert(r.Groups, pos, dxf.Group{Code: 52, Value: "45"})
+		if read() != math.Pi/4 {
+			t.Fatal("older DXF angle was lost")
+		}
+		r.Groups = slices.Insert(r.Groups, at, dxf.Group{Code: 52, Value: "0"})
+		if read() != 0 {
+			t.Fatal("edited common angle lost priority")
+		}
+	}
+}
+
+func TestShapeFileStyleKeepsNativeTableReference(t *testing.T) {
+	d := dwg.NewDocument("AC1032", 30)
+	ref := dwg.Ref{Code: 5, H: 11}
+	o := &dwg.Object{Type: 0x35, Handle: 10, Body: &dwg.Style{TableEntry: dwg.TableEntry{XrefBlock: ref}, IsShapeFile: true, FontName: "symbols.shx"}}
+	d.Add(o)
+	x := newCtx(d)
+	r := fidelityRecord(t, x, o)
+	if name, _ := r.Value(2); name != "" || x.importRecord(r, false).Body.(*dwg.Style).XrefBlock != ref {
+		t.Fatal("shape style lost its reference or acquired a visible text style name")
 	}
 }
 

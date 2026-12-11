@@ -31,7 +31,6 @@ func init() {
 		m.Point3(13, &b.Pt13)
 		m.Point3(14, &b.Pt14)
 		m.Angle(50, &b.DimRot)
-		m.AngleDef(52, &b.ExtLineRot, 0)
 		m.Subclass("AcDbRotatedDimension")
 	})
 	cRegDim(0x16, "", func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.DimAligned) {
@@ -39,7 +38,6 @@ func init() {
 		m.Subclass("AcDbAlignedDimension")
 		m.Point3(13, &b.Pt13)
 		m.Point3(14, &b.Pt14)
-		m.AngleDef(52, &b.ExtLineRot, 0)
 	})
 	cRegDim(0x17, "", func(m *dxf.Mapper, x *ctx, o *dwg.Object, b *dwg.DimAng3Pt) {
 		cDimCommon(m, x, o, &b.DimCommon, &b.Pt10, 5, nil)
@@ -176,6 +174,22 @@ func cDimCommon(m *dxf.Mapper, x *ctx, o *dwg.Object, d *dwg.DimCommon, pt10 *[3
 		m.Bool(73, &d.Unknown73)
 		m.Bool(74, &d.FlipArrow1)
 		m.Bool(75, &d.FlipArrow2)
+	}
+	var oblique *float64
+	switch dim := o.Body.(type) {
+	case *dwg.DimLinear:
+		oblique = &dim.ExtLineRot
+	case *dwg.DimAligned:
+		oblique = &dim.ExtLineRot
+	}
+	if oblique != nil {
+		angle := m
+		if m.Reading() && !m.Has(52) {
+			// Older exports put the extension-line angle in the aligned subclass.
+			angle = dxf.NewReadMapper(m.Record())
+			angle.Subclass("AcDbAlignedDimension")
+		}
+		angle.AngleDef(52, oblique, 0)
 	}
 	x.NameRef(m, 3, &d.DimStyle, "DIMSTYLE", 5)
 	m.Extrusion(&d.Extrusion)
